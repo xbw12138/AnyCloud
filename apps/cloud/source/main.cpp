@@ -5,7 +5,9 @@
 #include <borealis.hpp>
 
 #include <cstdlib>
+#include <exception>
 #include <fstream>
+#include <mutex>
 
 #ifdef __SWITCH__
 #include <switch.h>
@@ -14,7 +16,9 @@
 #include "cloud/drive/drive_manager.hpp"
 #include "cloud/main_activity.hpp"
 #include "cloud/pages/login_page.hpp"
+#include "cloud/util/error_log.hpp"
 #include "nxkit/app.hpp"
+#include "nxkit/config.hpp"
 
 #ifdef NXKIT_WITH_MPV
 #include "nxkit/media/mpv_core.hpp"
@@ -57,14 +61,43 @@ static void removeLegacyDesktopIcon() {}
 #endif
 
 int main(int argc, char** argv) {
+    // An uncaught exception would otherwise just abort without a trace; keep
+    // one line on the card so the next launch can report it.
+    std::set_terminate([] {
+        std::string reason = "std::terminate";
+        try {
+            if (std::exception_ptr current = std::current_exception())
+                std::rethrow_exception(current);
+        } catch (const std::exception& e) {
+            reason += std::string(": ") + e.what();
+        } catch (...) {
+            reason += ": unknown exception";
+        }
+        cloud::ErrorLog::instance().write(reason);
+        std::abort();
+    });
+
     recordInstalledVersion();
     removeLegacyDesktopIcon();
-    // Same console defaults wiliwili uses: hardware decoding on, plus a small
-    // demuxer cache so large streams do not stutter or fail to decode.
+
 #ifdef NXKIT_WITH_MPV
-    nxkit::MPVCore::HARDWARE_DEC = true;
-    nxkit::MPVCore::PLAYER_HWDEC_METHOD = "auto";
-    nxkit::MPVCore::INMEMORY_CACHE = 20;
+    // Mirror mpv's decoder / demuxer / network errors into the crash log so a
+    // playback failure can be diagnosed without a PC. URLs and card paths are
+    // scrubbed, identical consecutive lines are skipped and the stream is
+    // capped, so a failing decoder cannot flood the file.
+    nxkit::MPVCore::LOG_CALLBACK = [](const std::string& level,
+                                      const std::string& text) {
+        static std::mutex mutex;
+        static std::string last;
+        static int count = 0;
+
+        const std::string line = "mpv[" + level + "] " + text;
+        std::lock_guard<std::mutex> lock(mutex);
+        if (line == last) return;
+        if (++count > 80) return;
+        last = line;
+        cloud::ErrorLog::instance().writeScrubbed(line);
+    };
 #endif
 
     nxkit::AppConfig config;
@@ -79,10 +112,42 @@ int main(int argc, char** argv) {
     // Created after runApp() has loaded the config, so providers see the
     // credentials saved by a previous session.
     config.createActivity = [debugLogin] -> brls::Activity* {
+        // Media options come from the settings page. mpv is lazily initialised
+        // on the first playback, so applying them here (after runApp() loaded
+        // config.json, before any player exists) is early enough.
+#ifdef NXKIT_WITH_MPV
+        auto& settings = nxkit::Config::instance();
+        nxkit::MPVCore::HARDWARE_DEC = settings.getBool("player.hwdec", true);
+        const std::string method =
+            settings.getString("player.hwdec_method", "auto");
+        // An unknown value would make mpv fail to create the decoder.
+        nxkit::MPVCore::PLAYER_HWDEC_METHOD =
+            (method == "auto" || method == "nvtegra" ||
+             method == "nvtegra-copy" || method == "no")
+                ? method
+                : "auto";
+        nxkit::MPVCore::LOW_QUALITY =
+            settings.getBool("player.low_quality", false);
+        // Small demuxer cache so large streams do not stutter.
+        nxkit::MPVCore::INMEMORY_CACHE = 20;
+#endif
+        cloud::ErrorLog::instance().beginSession(NXKIT_APP_VERSION);
         cloud::DriveManager::instance().init();
+        {
+            // Breadcrumb: how many providers loaded and which one is active.
+            // Provider ids only, no account data.
+            auto& manager = cloud::DriveManager::instance();
+            auto active = manager.current();
+            cloud::ErrorLog::instance().write(
+                "app: 初始化完成 providers=" +
+                std::to_string(manager.providers().size()) + " active=" +
+                (active ? active->id() : std::string("none")));
+        }
         if (debugLogin) return new cloud::LoginPage();
         return new cloud::MainActivity();
     };
 
-    return nxkit::runApp(config);
+    const int result = nxkit::runApp(config);
+    cloud::ErrorLog::instance().endSession();
+    return result;
 }

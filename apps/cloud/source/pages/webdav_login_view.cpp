@@ -8,6 +8,7 @@
 
 #include "cloud/drive/drive_manager.hpp"
 #include "cloud/drive/webdav_drive.hpp"
+#include "cloud/util/error_log.hpp"
 
 using namespace brls::literals;
 
@@ -293,6 +294,9 @@ void WebDavLoginView::connect() {
             if (this->connectButton)
                 this->connectButton->setState(brls::ButtonState::ENABLED);
             if (!ok) {
+                // Status code only: the url may carry credentials / tokens.
+                ErrorLog::instance().write(
+                    "webdav: 连接失败 http=" + std::to_string(status));
                 if (status == 401 || status == 403)
                     this->setStatus("cloud/webdav/auth_failed"_i18n, true);
                 else
@@ -301,6 +305,7 @@ void WebDavLoginView::connect() {
                                     true);
                 return;
             }
+            ErrorLog::instance().write(std::string("webdav: 连接成功"));
             provider->applyConfig(config);
             // The pages behind this form were built while the account was
             // still unset, so re-activate the drive: that bumps the manager's

@@ -24,9 +24,11 @@
 #include "cloud/drive/playback_store.hpp"
 #include "cloud/drive/recent_store.hpp"
 #include "cloud/util/audio_name.hpp"
+#include "cloud/util/error_log.hpp"
 #include "cloud/util/http_headers.hpp"
 #include "cloud/util/text_encoding.hpp"
 #include "cpr/async.h"
+#include "nxkit/config.hpp"
 #include "nxkit/http_client.hpp"
 #include "nxkit/paths.hpp"
 #include "nxkit/utils/number_helper.hpp"
@@ -598,9 +600,12 @@ public:
         return control;
     }
 
+    /// True when the console audio service accepted the setup: volume then
+    /// lives in the system settings instead of mpv.
+    bool available() const { return this->ready; }
+
     /// Returns the new volume as a percentage, or -1 when the system refused.
-    int step(int delta) {
-        if (!this->ready) return -1;
+    int step(int delta) {        if (!this->ready) return -1;
         AudioTarget target = AudioTarget_Invalid;
         if (R_FAILED(audctlGetActiveOutputTarget(&target)) ||
             target == AudioTarget_Invalid)
@@ -777,6 +782,7 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
 #endif
     // Continue where the previous session stopped.
     this->resumePosition = PlaybackStore::instance().position(this->file.id);
+    this->loadPlaybackSettings();
 
     if (this->isAudio) {
         // The stage covers the whole page and paints its own dark blue-purple
@@ -798,7 +804,9 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
         this->stage->setGrow(1);
         this->stage->setQueue(std::move(rows), this->playlistIndex);
         this->stage->setGlyph(firstGlyph(current.title));
-        this->stage->setHint("cloud/player/hint_audio"_i18n);
+        this->stage->setHint(this->showKeyHint
+                                 ? "cloud/player/hint_audio"_i18n
+                                 : std::string());
         this->stage->setModes(this->shuffle, (int)this->loopMode);
         this->stage->setStatus("cloud/player/loading"_i18n);
         this->addView(this->stage);
@@ -848,7 +856,9 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
         this->hintLabel->setMarginTop(4);
         this->hintLabel->setSingleLine(true);
         this->hintLabel->setTextColor(nvgRGBA(255, 255, 255, 145));
-        this->hintLabel->setText("cloud/player/hint_video"_i18n);
+        this->hintLabel->setText(this->showKeyHint
+                                     ? "cloud/player/hint_video"_i18n
+                                     : std::string());
         bottom->addView(this->hintLabel);
 
         brls::Box* progressRow = new brls::Box(brls::Axis::ROW);
@@ -968,19 +978,6 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
             this->playNextManual();
             return true;
         });
-    this->registerAction(
-        "cloud/player/loop"_i18n, brls::BUTTON_X,
-        [this](brls::View*) -> bool {
-            this->toggleLoopMode();
-            return true;
-        });
-    // Plus opens the directory of the current video.
-    this->registerAction(
-        "cloud/player/playlist"_i18n, brls::BUTTON_START,
-        [this](brls::View*) -> bool {
-            this->showPlaylistMenu();
-            return true;
-        });
     // ZL / ZR jump half a minute on video; on the audio page they adjust the
     // volume, since ↑/↓ move the queue there.
     this->registerAction(
@@ -1005,30 +1002,13 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
         true, true);
 
     if (!this->isAudio) {
+        // Y opens the playlist too: quality and tracks now live in the X
+        // settings menu.
         this->registerAction(
-            "cloud/player/quality"_i18n, brls::BUTTON_Y,
+            "cloud/player/playlist"_i18n, brls::BUTTON_Y,
             [this](brls::View*) -> bool {
                 this->showOsd();
-                this->showQualityMenu();
-                return true;
-            });
-        // "-" (BUTTON_BACK) opens the track list: embedded subtitles, the
-        // subtitle files next to the video and the embedded audio tracks. It is
-        // the only free button next to the ones already used by the player.
-        this->registerAction(
-            "cloud/player/track"_i18n, brls::BUTTON_BACK,
-            [this](brls::View*) -> bool {
-                this->showOsd();
-                this->showTrackMenu();
-                return true;
-            });
-        // R3 switches the displayed aspect ratio (4:3 material on a 16:9
-        // screen, anamorphic sources, stretched full-screen fills, ...).
-        this->registerAction(
-            "cloud/player/aspect"_i18n, brls::BUTTON_RSB,
-            [this](brls::View*) -> bool {
-                this->showOsd();
-                this->showAspectMenu();
+                this->showPlaylistMenu();
                 return true;
             });
     } else {
@@ -1041,12 +1021,13 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
             });
     }
 
-    // L3 (left stick click) opens the playback speed menu; works for audio too.
+    // X opens one settings menu for speed, aspect, loop mode and the sleep
+    // timer; works for audio too.
     this->registerAction(
-        "cloud/player/speed"_i18n, brls::BUTTON_LSB,
+        "cloud/player/menu"_i18n, brls::BUTTON_X,
         [this](brls::View*) -> bool {
             this->showOsd();
-            this->showSpeedMenu();
+            this->showSettingsMenu();
             return true;
         });
 
@@ -1073,6 +1054,7 @@ PlayerPage::~PlayerPage() {
         brls::cancelDelay(this->volumeTimer);
         this->volumeTimer = 0;
     }
+    this->cancelSleepTimer();
     this->savePosition();
 #ifdef __SWITCH__
     brls::Application::getPlatform()->disableScreenDimming(
@@ -1117,6 +1099,15 @@ void PlayerPage::play() {
         this->setStatus("cloud/player/unavailable"_i18n);
         return;
     }
+    // Breadcrumb for the error log: a native crash leaves no other trace, so
+    // the last lines tell which provider / container was being opened.
+    // (No names: only provider, extension and size.)
+    ErrorLog::instance().write(
+        "player: open provider=" +
+        (this->provider ? this->provider->id() : std::string("none")) +
+        " ext=" + extensionOf(this->file.name) +
+        " size=" + std::to_string(this->file.size) +
+        (this->isAudio ? " audio" : " video"));
 #ifdef NXKIT_WITH_MPV
     if (this->isAudio) {
         // Reopened from the background overlay: mpv is still decoding this
@@ -1154,6 +1145,12 @@ void PlayerPage::play() {
                 logDebug("player: streams n=" + std::to_string(streams.size()) +
                          " err=" + error);
                 if (!error.empty() || streams.empty()) {
+                    if (!error.empty())
+                        ErrorLog::instance().write(
+                            "player: quality list failed provider=" +
+                            (this->provider ? this->provider->id()
+                                            : std::string("none")) +
+                            " error=" + error);
                     this->playOriginal();
                     return;
                 }
@@ -1186,6 +1183,11 @@ void PlayerPage::playOriginal() {
                 logDebug("player: download info err=" + error +
                          " urlLen=" + std::to_string(url.size()));
                 if (!error.empty() || url.empty()) {
+                    ErrorLog::instance().write(
+                        "player: playback link failed provider=" +
+                        (this->provider ? this->provider->id()
+                                        : std::string("none")) +
+                        " error=" + error);
                     this->setStatus(
                         error.empty() ? "cloud/player/no_stream"_i18n : error);
                     return;
@@ -1374,22 +1376,185 @@ std::string PlayerPage::loopLabel() const {
     }
 }
 
-void PlayerPage::toggleLoopMode() {
-    switch (this->loopMode) {
-        case LoopMode::Off:
-            this->loopMode = LoopMode::One;
-            break;
-        case LoopMode::One:
-            this->loopMode = LoopMode::All;
-            break;
-        default:
-            this->loopMode = LoopMode::Off;
-            break;
-    }
+void PlayerPage::setLoopMode(LoopMode mode) {
+    this->loopMode = mode;
     brls::Application::notify(this->loopLabel());
+    // notify() is a no-op in this borealis build, so also show the mode on
+    // the player OSD.
+    this->showPlayerMessage(this->loopLabel());
     if (this->stage) this->stage->setModes(this->shuffle, (int)this->loopMode);
     this->showOsd();
     this->updateOsd();
+}
+
+void PlayerPage::showLoopMenu() {
+    std::vector<std::string> options = {
+        "cloud/player/loop_off"_i18n,
+        "cloud/player/loop_one"_i18n,
+        "cloud/player/loop_all"_i18n,
+    };
+    brls::Dropdown* dropdown = new brls::Dropdown(
+        "cloud/player/loop"_i18n, options,
+        [this](int selected) {
+            if (selected < 0 || selected > 2) return;
+            this->setLoopMode(static_cast<LoopMode>(selected));
+        },
+        (int)this->loopMode);
+    brls::Application::pushActivity(new brls::Activity(dropdown));
+}
+
+void PlayerPage::loadPlaybackSettings() {
+    auto& config = nxkit::Config::instance();
+    const double speed = config.getDouble("player.speed", 1.0);
+    if (speed >= 0.5 && speed <= 2.0) this->playbackSpeed = speed;
+    const int aspect = config.getInt("player.aspect", 0);
+    if (aspect >= 0 && aspect < kAspectCount) this->aspectIndex = aspect;
+    this->subtitlesEnabled = config.getBool("player.subtitles", true);
+    this->showKeyHint = config.getBool("player.show_hint", true);
+
+#ifdef NXKIT_WITH_MPV
+    const int volume = config.getInt("player.volume", -1);
+    // On the console the volume lives in the system settings (audctl) and
+    // already survives a restart; scaling mpv on top of that would apply the
+    // level twice. Only the mpv fallback needs the remembered value.
+    bool systemVolume = false;
+#ifdef __SWITCH__
+    systemVolume = SystemVolumeControl::instance().available();
+#endif
+    if (!systemVolume && volume >= 0 && volume <= 100)
+        nxkit::MPVCore::instance().setVolume(volume);
+#endif
+}
+
+void PlayerPage::storePlaybackSettings() {
+    auto& config = nxkit::Config::instance();
+    config.setDouble("player.speed", this->playbackSpeed);
+    config.setInt("player.aspect", this->aspectIndex);
+    config.setBool("player.subtitles", this->subtitlesEnabled);
+#ifdef NXKIT_WITH_MPV
+    config.setInt("player.volume", nxkit::MPVCore::VIDEO_VOLUME);
+#endif
+    config.save();
+}
+
+void PlayerPage::showSettingsMenu() {
+    // Speed, aspect, tracks, loop and the sleep timer live behind one key:
+    // each entry opens its own dropdown, prefixed with the value in use.
+    std::vector<std::string> options;
+    std::vector<int> targets;
+    options.push_back(brls::getStr("cloud/player/speed_current",
+                                   speedText(this->playbackSpeed)));
+    targets.push_back(0);
+    if (!this->isAudio) {
+        options.push_back(brls::getStr(
+            "cloud/player/aspect_current",
+            aspectLabel(kAspects[this->aspectIndex])));
+        targets.push_back(1);
+        options.push_back("cloud/player/quality"_i18n);
+        targets.push_back(2);
+        options.push_back("cloud/player/track"_i18n);
+        targets.push_back(3);
+    }
+    options.push_back(
+        brls::getStr("cloud/player/loop_current", this->loopLabel()));
+    targets.push_back(4);
+    options.push_back(this->sleepMinutes > 0
+                          ? brls::getStr("cloud/player/sleep_active",
+                                         this->sleepMinutes)
+                          : std::string("cloud/player/sleep"_i18n));
+    targets.push_back(5);
+
+    // The dropdown pops itself right after the selection callback, so the
+    // follow-up menus have to be opened from the dismiss callback.
+    auto choice = std::make_shared<int>(-1);
+    auto targetsShared = std::make_shared<std::vector<int>>(std::move(targets));
+    brls::Dropdown* dropdown = new brls::Dropdown(
+        "cloud/player/menu"_i18n, options,
+        [choice](int selected) { *choice = selected; }, 0,
+        [this, choice, targetsShared](int) {
+            if (*choice < 0 || *choice >= (int)targetsShared->size()) return;
+            switch ((*targetsShared)[*choice]) {
+                case 0:
+                    this->showSpeedMenu();
+                    break;
+                case 1:
+                    this->showAspectMenu();
+                    break;
+                case 2:
+                    this->showQualityMenu();
+                    break;
+                case 3:
+                    this->showTrackMenu();
+                    break;
+                case 4:
+                    this->showLoopMenu();
+                    break;
+                case 5:
+                    this->showSleepTimerMenu();
+                    break;
+                default:
+                    break;
+            }
+        });
+    brls::Application::pushActivity(new brls::Activity(dropdown));
+}
+
+void PlayerPage::showSleepTimerMenu() {
+    std::vector<std::string> options = {
+        "cloud/player/sleep_off"_i18n,
+        brls::getStr("cloud/player/sleep_minutes", 30),
+        brls::getStr("cloud/player/sleep_minutes", 60),
+        brls::getStr("cloud/player/sleep_minutes", 90),
+    };
+    const int minutes[] = {0, 30, 60, 90};
+    int current = 0;
+    for (int i = 1; i < 4; i++)
+        if (this->sleepMinutes == minutes[i]) current = i;
+
+    auto choice = std::make_shared<int>(-1);
+    brls::Dropdown* dropdown = new brls::Dropdown(
+        "cloud/player/sleep"_i18n, options,
+        [choice](int selected) { *choice = selected; }, current,
+        [this, choice](int) {
+            if (*choice <= 0) {
+                this->cancelSleepTimer();
+                this->showPlayerMessage("cloud/player/sleep_off"_i18n);
+                return;
+            }
+            this->startSleepTimer(*choice == 1 ? 30 : (*choice == 2 ? 60 : 90));
+        });
+    brls::Application::pushActivity(new brls::Activity(dropdown));
+}
+
+void PlayerPage::startSleepTimer(int minutes) {
+    this->cancelSleepTimer();
+    this->sleepMinutes = minutes;
+    this->sleepTimer = brls::delay(
+        (size_t)minutes * 60 * 1000, [this, alive = this->alive] {
+            if (!*alive) return;
+            this->sleepTimer = 0;
+            this->sleepMinutes = 0;
+            logDebug("player: sleep timer fired");
+            // Pause first so the stream is not left playing while the page
+            // tears down, then leave the player.
+            this->savePosition();
+#ifdef NXKIT_WITH_MPV
+            nxkit::MPVCore::instance().pause();
+#endif
+            if (this->isAudio) this->stopOnExit = true;
+            brls::Application::popActivity();
+        });
+    this->showOsd();
+    this->showPlayerMessage(brls::getStr("cloud/player/sleep_on", minutes));
+    this->updateOsd();
+}
+
+void PlayerPage::cancelSleepTimer() {
+    if (this->sleepTimer) {
+        brls::cancelDelay(this->sleepTimer);
+        this->sleepTimer = 0;
+    }
+    this->sleepMinutes = 0;
 }
 
 void PlayerPage::showPlaylistMenu() {
@@ -1579,11 +1744,15 @@ void PlayerPage::onMpvEvent(int event) {
         case MpvEventEnum::MPV_LOADED: {
             this->setStatus("");
             this->loadedOnce = true;
+            ErrorLog::instance().write(
+                "player: loaded resume=" +
+                std::to_string((long long)this->resumePosition) + "s speed=" +
+                speedText(this->playbackSpeed));
             auto& mpv = nxkit::MPVCore::instance();
             // The demuxer knows the container's audio / subtitle tracks now.
             this->scanTracks();
             // reset() clears mpv properties between files: restore the speed
-            // the user picked with the L3 menu.
+            // the user picked in the X settings menu.
             if (this->playbackSpeed != 1.0) mpv.setSpeed(this->playbackSpeed);
             // Aspect override is also lost on reset(); restore the user's pick.
             if (this->aspectIndex != 0) this->applyAspect(this->aspectIndex, false);
@@ -1592,7 +1761,8 @@ void PlayerPage::onMpvEvent(int event) {
                 std::string path = this->pendingSubtitlePath;
                 this->pendingSubtitlePath.clear();
                 mpv.command_async("sub-add", path, "select");
-                mpv.command_async("set", "sub-visibility", "yes");
+                mpv.command_async("set", "sub-visibility",
+                                  this->subtitlesEnabled ? "yes" : "no");
             }
             // The stream is seekable now: jump to the remembered position.
             if (this->resumePosition > 0) {
@@ -1647,6 +1817,9 @@ void PlayerPage::onMpvEvent(int event) {
             }
             this->setStatus("cloud/player/error"_i18n);
             this->showOsd(false);
+            ErrorLog::instance().write(
+                "player: file error provider=" +
+                (this->provider ? this->provider->id() : std::string("none")));
             if (!this->probedUrl && !this->lastUrl.empty() &&
                 this->lastUrl.rfind("http", 0) == 0) {
                 this->probedUrl = true;
@@ -1689,6 +1862,10 @@ void PlayerPage::onMpvEvent(int event) {
                             result = alt;
                     }
                     if (result.status < 400) return;
+                    ErrorLog::instance().write(
+                        "player: stream probe failed, http " +
+                        std::to_string(result.status) +
+                        (result.error.empty() ? "" : " " + result.error));
                     const std::string text =
                         "cloud/player/error"_i18n + "  HTTP " +
                         std::to_string(result.status);
@@ -1863,6 +2040,9 @@ void PlayerPage::adjustVolume(int delta) {
                                 std::to_string(shown));
     else
         this->showVolume(shown);
+    // Remembered for the mpv fallback path; the console keeps its own level.
+    nxkit::Config::instance().setInt("player.volume", shown);
+    nxkit::Config::instance().save();
 #else
     (void)delta;
 #endif
@@ -1952,7 +2132,8 @@ void PlayerPage::showPlayerMessage(const std::string& text) {
         return;
     }
     if (!this->hintLabel) return;
-    const std::string hint = "cloud/player/hint_video"_i18n;
+    const std::string hint =
+        this->showKeyHint ? "cloud/player/hint_video"_i18n : std::string();
     this->hintLabel->setText(text);
     this->showOsd();
     brls::delay(3000, [this, alive = this->alive, hint, token] {
@@ -2056,6 +2237,7 @@ void PlayerPage::applySpeed(double speed) {
     this->playbackSpeed = speed;
     nxkit::MPVCore::instance().setSpeed(speed);
 #endif
+    this->storePlaybackSettings();
     this->showOsd();
     this->showPlayerMessage(brls::getStr("cloud/player/speed_on", speedText(speed)));
     this->updateOsd();
@@ -2081,6 +2263,7 @@ void PlayerPage::showAspectMenu() {
 void PlayerPage::applyAspect(int index, bool notify) {
     if (index < 0 || index >= kAspectCount) return;
     this->aspectIndex = index;
+    this->storePlaybackSettings();
 #ifdef NXKIT_WITH_MPV
     auto& mpv = nxkit::MPVCore::instance();
     const AspectOption& option = kAspects[index];
@@ -2156,7 +2339,8 @@ void PlayerPage::fetchSubtitlePage() {
                 if (this->subtitles.empty()) return;
                 // Auto-load the same-name subtitle, or the only one around.
                 if (matched == -2 && this->subtitles.size() == 1) matched = 0;
-                if (matched >= 0) this->selectSubtitle(matched);
+                if (matched >= 0 && this->subtitlesEnabled)
+                    this->selectSubtitle(matched);
             });
         });
 }
@@ -2317,6 +2501,8 @@ void PlayerPage::selectEmbeddedSubtitle(int64_t trackId) {
     this->subtitleIndex = -1;
     this->activeSubtitlePath.clear();
     this->pendingSubtitlePath.clear();
+    this->subtitlesEnabled = trackId >= 0;
+    this->storePlaybackSettings();
 
     std::string label;
     for (auto& track : this->embeddedSubtitles) {
@@ -2358,6 +2544,10 @@ void PlayerPage::selectSubtitle(int index) {
         this->subtitleIndex = -1;
         this->activeSubtitlePath.clear();
         this->pendingSubtitlePath.clear();
+        // Remember "subtitles off" so the next video does not turn them back
+        // on by itself.
+        this->subtitlesEnabled = false;
+        this->storePlaybackSettings();
         // Also drop an embedded subtitle track that may be selected.
         mpv.command_async("set", "sid", "no");
         mpv.command_async("set", "sub-visibility", "no");
@@ -2368,6 +2558,8 @@ void PlayerPage::selectSubtitle(int index) {
 
     const DriveFile sub = this->subtitles[index];
     const std::string fileId = this->file.id;
+    this->subtitlesEnabled = true;
+    this->storePlaybackSettings();
     logDebug("player: subtitle load '" + sub.name + "'");
     this->provider->downloadInfo(
         sub.id,

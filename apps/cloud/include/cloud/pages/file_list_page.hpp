@@ -74,6 +74,14 @@ private:
     void loadNextPage();
     void applyFiles(const std::vector<DriveFile>& files, int total,
                     bool firstPage, const std::string& error);
+    /// Asks for a keyword and filters the current folder by it.
+    void promptSearch();
+    /// Runs the provider search and replaces the grid with the matches.
+    void runSearch();
+    /// Leaves the result list and shows the folder again.
+    void exitSearch();
+    void applySearchResults(const std::vector<DriveFile>& files,
+                            const std::string& error);
     void refreshRecent();
     void applySort();
     void showSortMenu();
@@ -123,6 +131,10 @@ private:
 
     bool listMode = false;
     SortMode sortMode = SortMode::Time;
+
+    /// Non-empty while the grid shows search matches instead of the folder.
+    std::string searchKeyword;
+    bool searching = false;
 
     int page = 0;
     int total = -1;

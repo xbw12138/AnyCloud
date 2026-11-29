@@ -17,6 +17,7 @@ public:
         Features,
         Controls,
         About,
+        Licenses,
     };
 
     explicit InfoPage(Section section) : section(section) {}
@@ -26,5 +27,8 @@ public:
 private:
     Section section;
 };
+
+/// Release history page, opened from the version row of the settings page.
+brls::Activity* createReleaseHistoryActivity();
 
 }  // namespace cloud

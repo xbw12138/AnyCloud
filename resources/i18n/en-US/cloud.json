@@ -38,6 +38,12 @@
     "mkdir": "New folder",
     "more": "More actions",
     "sort": "Sort",
+    "search": "Search this folder",
+    "searching": "Searching…",
+    "search_trail": "Search: {0}",
+    "search_empty_title": "No match for \"{0}\"",
+    "search_empty_desc": "Try another keyword. Only this folder is searched.",
+    "search_clear": "Back to files",
     "sort_time": "By modified time",
     "sort_name": "By name",
     "view_grid": "Grid view",
@@ -166,6 +172,15 @@
     "loop_all": "Loop all",
     "playlist": "Playlist",
     "playlist_empty": "This is the only video here",
+    "menu": "Playback settings",
+    "speed_current": "Speed ({0})",
+    "aspect_current": "Aspect ratio ({0})",
+    "loop_current": "Loop ({0})",
+    "sleep": "Sleep timer",
+    "sleep_off": "Turn timer off",
+    "sleep_minutes": "Pause and exit after {0} min",
+    "sleep_on": "Will pause and exit in {0} min",
+    "sleep_active": "Sleep timer ({0} min set)",
     "first": "Already at the first video",
     "last": "Already at the last video",
     "subtitle": "Subtitles",
@@ -190,8 +205,8 @@
     "badge_loop_all": "Repeat all",
     "volume": "Volume",
     "lossless": "Lossless",
-    "hint_video": "A Play/Pause  ←/→ Seek  ↑/↓ Volume  L/R Prev/Next  X Loop  - Subtitles/Audio  + Playlist  Y Quality  R3 Aspect  L3 Speed  B Exit",
-    "hint_audio": "A Play/Pause · ↑/↓ Select · ←/→ Seek · L/R Track · ZL/ZR Volume · X Loop · Y Shuffle · B Back",
+    "hint_video": "A Play/Pause  ←/→ Seek  ↑/↓ Volume  L/R Prev/Next  Y Playlist  X Settings  B Exit",
+    "hint_audio": "A Play/Pause · ↑/↓ Select · ←/→ Seek · L/R Track · ZL/ZR Volume · Y Shuffle · X Settings · B Back",
     "background_ask": "Still playing. What should happen when you go back?",
     "background_yes": "Keep playing",
     "background_no": "Stop playback"
@@ -240,6 +255,18 @@
     "detail_note": "Note",
     "detail_body": "Response"
   },
+  "errorlog": {
+    "title": "Error log",
+    "hint": "↑/↓ Scroll · A Upload · B Back",
+    "privacy": "Below is the complete upload. It contains the app version, a random device id, system environment (firmware, memory, storage) and crash/playback errors. URLs and local paths are redacted; no account, cookie, file name or playback history is included.",
+    "crash_hint": "The previous session did not exit normally; that is recorded.",
+    "upload": "Upload log",
+    "uploading": "Uploading…",
+    "ok": "Uploaded, thanks for the feedback!",
+    "failed": "Upload failed. Check the network and retry.",
+    "confirm_title": "Upload error log",
+    "confirm": "Upload the report above?\nIt contains the app version, a random device id, system environment and error / crash information. URLs and paths are redacted; no private data."
+  },
   "profile": {
     "section": {
       "provider": "Drive",
@@ -263,6 +290,11 @@
     "desktop": "Add to home menu",
     "desktop_warn": "Installing a home-menu icon may risk a ban. Please confirm again.",
     "ok": "OK",
+    "cache": "Clear cache",
+    "cache_size": "Clear cache {0}",
+    "cache_confirm": "Clear the thumbnail cache ({0} used)?\nOnly local cover files are removed; nothing on the drive is touched.",
+    "cache_cleared": "Freed {0} of thumbnail cache",
+    "error_report": "Error log (uploadable)",
     "check_update": "Check for updates",
     "changelog": "Release notes",
     "changelog_hint": "↑/↓ Scroll  B Back",
@@ -278,22 +310,70 @@
     "controls_hint": "↑/↓ Browse  B Back",
     "features_intro": "Your cloud drives on the Switch: browse files, upload and download, stream videos, view photos, open PDF / EPUB, and diagnose problems with the built-in network log. The active drive is always shown at the right end of the tab bar.",
     "feature": {
-      "drives": { "title": "Multiple drives", "detail": "Quark, Aliyun, 115 and Baidu, switch with one press" },
-      "login": { "title": "QR sign-in", "detail": "Scan with your phone, credentials stay local" },
-      "browse": { "title": "File browsing", "detail": "Grid and list views, sort by time or name" },
-      "manage": { "title": "File actions", "detail": "New folder, rename, delete and move across folders" },
-      "play": { "title": "Video playback", "detail": "libmpv hardware decoding, direct or transcoded" },
-      "speed": { "title": "Playback speed", "detail": "Press L3 for 0.5x - 2.0x, kept across sessions" },
-      "resume": { "title": "Resume", "detail": "Playback position is remembered" },
-      "subtitle": { "title": "Subtitles", "detail": "Auto-matched SRT / ASS / SSA / VTT" },
-      "quality": { "title": "Quality", "detail": "Press Y to pick Original, 4K, Ultra or HD" },
-      "photo": { "title": "Photos", "detail": "Full-size images, L / R to page, B to go back" },
-      "document": { "title": "PDF & EPUB", "detail": "Open PDF and EPUB directly; EPUB keeps images and wraps long lines" },
-      "download": { "title": "Save to SD card", "detail": "Queued downloads, multi-select and retry" },
-      "upload": { "title": "Upload to drive", "detail": "Send files from the SD card to your drive; progress shows in Transfers" },
-      "account": { "title": "Account overview", "detail": "Avatar, nickname, membership and storage usage" },
-      "cache": { "title": "Cover cache", "detail": "Thumbnails are cached on the SD card" },
-      "log": { "title": "Network log", "detail": "Built-in request log with status, no PC needed" }
+      "drives": {
+        "title": "Multiple drives",
+        "detail": "Quark, Aliyun, 115 and Baidu, switch with one press"
+      },
+      "login": {
+        "title": "QR sign-in",
+        "detail": "Scan with your phone, credentials stay local"
+      },
+      "browse": {
+        "title": "File browsing",
+        "detail": "Grid and list views, sort by time or name"
+      },
+      "manage": {
+        "title": "File actions",
+        "detail": "New folder, rename, delete and move across folders"
+      },
+      "play": {
+        "title": "Video playback",
+        "detail": "libmpv hardware decoding, direct or transcoded"
+      },
+      "speed": {
+        "title": "Playback speed",
+        "detail": "Press X for settings, 0.5x - 2.0x, kept across sessions"
+      },
+      "resume": {
+        "title": "Resume",
+        "detail": "Playback position is remembered"
+      },
+      "subtitle": {
+        "title": "Subtitles",
+        "detail": "Auto-matched SRT / ASS / SSA / VTT"
+      },
+      "quality": {
+        "title": "Quality",
+        "detail": "Pick Original, 4K, Ultra or HD from the X playback settings"
+      },
+      "photo": {
+        "title": "Photos",
+        "detail": "Full-size images, L / R to page, B to go back"
+      },
+      "document": {
+        "title": "PDF & EPUB",
+        "detail": "Open PDF and EPUB directly; EPUB keeps images and wraps long lines"
+      },
+      "download": {
+        "title": "Save to SD card",
+        "detail": "Queued downloads, multi-select and retry"
+      },
+      "upload": {
+        "title": "Upload to drive",
+        "detail": "Send files from the SD card to your drive; progress shows in Transfers"
+      },
+      "account": {
+        "title": "Account overview",
+        "detail": "Avatar, nickname, membership and storage usage"
+      },
+      "cache": {
+        "title": "Cover cache",
+        "detail": "Thumbnails are cached on the SD card"
+      },
+      "log": {
+        "title": "Network log",
+        "detail": "Built-in request log with status, no PC needed"
+      }
     },
     "controls_title": "Controls",
     "controls_intro": "Every button, grouped by page. A \" / \" means both buttons do the same thing; R3 / L3 mean pressing the right / left stick.",
@@ -318,13 +398,18 @@
       "player_volume": "Volume up / down",
       "player_seek30": "Seek back / forward 30 seconds",
       "player_episode": "Previous / next episode",
-      "player_loop": "Loop mode: off / one / all",
-      "player_quality": "Choose the video quality",
-      "player_subtitle": "Choose subtitles or turn them off",
-      "player_playlist": "Open the playlist (videos in the same folder)",
-      "player_aspect": "Toggle aspect ratio: original / stretch to fill",
-      "player_speed": "Change playback speed",
+      "player_settings": "Playback settings: speed / aspect / quality / subtitles & audio / loop / sleep timer",
+      "player_playlist": "Y: open the playlist (videos in the same folder)",
       "player_exit": "Exit playback and save the position",
+      "audio_title": "Music player",
+      "audio_toggle": "Play / pause the current track",
+      "audio_select": "Pick a track in the queue, A plays it",
+      "audio_seek": "Seek back / forward 10 seconds",
+      "audio_track": "Previous / next track",
+      "audio_volume": "Volume down / up",
+      "audio_shuffle": "Toggle shuffle",
+      "audio_settings": "Playback settings: speed / loop / sleep timer",
+      "audio_back": "Go back; the music keeps playing in the background",
       "image_title": "Image viewer",
       "image_page": "Previous / next image",
       "image_back": "Back to the file list",
@@ -355,7 +440,46 @@
     "about_follow_platform": "Douyin",
     "about_follow_name": "爱柯基",
     "about_follow_id": "Douyin ID: 40054844563",
-    "about_follow_hint": "Scan in Douyin for updates and tips"
+    "about_follow_hint": "Scan in Douyin for updates and tips",
+    "settings": "Settings"
+  },
+  "settings": {
+    "title": "Settings",
+    "hint": "↑/↓ Browse  A Change  B Back",
+    "section_playback": "Playback",
+    "section_maintenance": "Storage & updates",
+    "hwdec": "Hardware decoding",
+    "hwdec_detail": "Decode with the console GPU; off uses the CPU only",
+    "hwdec_method": "Decoding method",
+    "hwdec_auto": "Auto",
+    "hwdec_nvtegra": "Hardware direct",
+    "hwdec_nvtegra_copy": "Hardware copy",
+    "hwdec_software": "Software",
+    "low_quality": "Low quality decoding",
+    "low_quality_detail": "Skips some decoding steps to save CPU time",
+    "show_hint": "Show control hints",
+    "show_hint_detail": "Shows the button hints during playback",
+    "boot_splash": "Boot animation",
+    "boot_splash_detail": "Plays a Switch-style intro on startup",
+    "status_bar": "System status bar",
+    "status_bar_detail": "Battery, network, time and button hints under the tabs",
+    "section_general": "General",
+    "section_diagnostics": "Diagnostics",
+    "licenses": "Open-source licenses",
+    "restart_hint": "Hardware decoding, the boot intro and the status bar apply on the next launch",
+    "version": "Version"
+  },
+  "license": {
+    "title": "Open-source licenses",
+    "hint": "↑/↓ Browse  B Back",
+    "intro": "AnyCloud is built on these open-source projects. Thanks to every contributor."
+  },
+  "announcement": {
+    "later": "Remind me later",
+    "ok": "Got it",
+    "snooze_1d": "In 1 day",
+    "snooze_3d": "In 3 days",
+    "snooze_7d": "In 7 days"
   },
   "update": {
     "found": "New version available",

@@ -449,6 +449,63 @@ void QuarkDrive::listFiles(
              });
 }
 
+void QuarkDrive::searchFiles(
+    const std::string& dirId, const std::string& keyword,
+    std::function<void(const std::vector<DriveFile>& files, int total,
+                       const std::string& error)> callback) {
+    if (keyword.empty()) return callback(std::vector<DriveFile>{}, 0, "");
+    refreshSessionIfStale();
+    // The search endpoint indexes the whole drive; results carry `pdir_fid`,
+    // so entries outside the folder the user is browsing are filtered out.
+    driveGet("/file/search",
+             {{"q", keyword},
+              {"_page", "1"},
+              {"_size", "100"},
+              {"_fetch_total", "1"},
+              {"_sort", "file_type:asc,updated_at:desc"}},
+             [dirId, callback](const json& root, const std::string& error) {
+                 if (!error.empty())
+                     return callback(std::vector<DriveFile>{}, -1, error);
+                 std::vector<DriveFile> files;
+                 json list = root.value("data", json::object())
+                                 .value("list", json::array());
+                 for (const auto& item : list) {
+                     std::string parent = item.value("pdir_fid", "");
+                     if (!parent.empty() && parent != dirId) continue;
+                     DriveFile file;
+                     file.id = item.value("fid", "");
+                     file.name = item.value("file_name", "");
+                     file.isDir = item.value("dir", false);
+                     file.size = item.value("size", (uint64_t)0);
+                     file.updatedAt = item.value("updated_at", (int64_t)0);
+                     file.category = item.value("category", 0);
+                     file.thumb = item.value("thumbnail", "");
+                     if (file.thumb.empty())
+                         file.thumb = item.value("big_thumbnail", "");
+                     if (file.thumb.empty())
+                         file.thumb = item.value("thumb_url", "");
+                     if (file.thumb.empty() && !file.isDir) {
+                         std::string objectCategory =
+                             item.value("obj_category", "");
+                         if (objectCategory == "video" || file.category == 1)
+                             file.thumb =
+                                 "https://drive-pc.quark.cn/1/clouddrive/file/"
+                                 "video/thumbnail?fid=" +
+                                 file.id + "&pr=ucpro&fr=pc";
+                         else if (objectCategory == "image" ||
+                                  file.category == 3)
+                             file.thumb =
+                                 "https://drive-pc.quark.cn/1/clouddrive/file/"
+                                 "thumbnail?fid=" +
+                                 file.id + "&size=400&pr=ucpro&fr=pc";
+                     }
+                     files.push_back(std::move(file));
+                 }
+                 callback(files, (int)files.size(), "");
+             });
+}
+
+
 void QuarkDrive::downloadInfo(
     const std::string& fileId,
     std::function<void(const std::string& url, const std::string& headers,

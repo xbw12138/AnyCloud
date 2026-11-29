@@ -38,6 +38,12 @@
     "mkdir": "新建文件夹",
     "more": "更多操作",
     "sort": "排序",
+    "search": "搜索当前目录",
+    "searching": "正在搜索…",
+    "search_trail": "搜索：{0}",
+    "search_empty_title": "没有找到「{0}」",
+    "search_empty_desc": "换个关键词试试，只搜索当前文件夹",
+    "search_clear": "返回文件列表",
     "sort_time": "按修改时间",
     "sort_name": "按名称",
     "view_grid": "网格视图",
@@ -166,6 +172,15 @@
     "loop_all": "列表循环",
     "playlist": "播放目录",
     "playlist_empty": "当前只有这一个视频",
+    "menu": "播放设置",
+    "speed_current": "倍速（当前 {0}）",
+    "aspect_current": "画面比例（当前 {0}）",
+    "loop_current": "循环（当前 {0}）",
+    "sleep": "睡眠定时",
+    "sleep_off": "关闭定时",
+    "sleep_minutes": "{0} 分钟后暂停退出",
+    "sleep_on": "将在 {0} 分钟后暂停并退出",
+    "sleep_active": "睡眠定时（已设 {0} 分钟）",
     "first": "已经是第一个了",
     "last": "已经是最后一个了",
     "subtitle": "字幕",
@@ -190,8 +205,8 @@
     "badge_loop_all": "列表循环",
     "volume": "音量",
     "lossless": "无损",
-    "hint_video": "A 播放/暂停  ←/→ 快退/快进  ↑/↓ 音量  L/R 上一集/下一集  X 循环  - 字幕/音轨  + 播放目录  Y 清晰度  R3 画面比例  L3 倍速  B 退出",
-    "hint_audio": "A 播放/暂停 · ↑/↓ 选曲 · ←/→ 快退快进 · L/R 切歌 · ZL/ZR 音量 · X 循环 · Y 随机 · B 返回",
+    "hint_video": "A 播放/暂停  ←/→ 快退/快进  ↑/↓ 音量  L/R 上一集/下一集  Y 播放目录  X 播放设置  B 退出",
+    "hint_audio": "A 播放/暂停 · ↑/↓ 选曲 · ←/→ 快退快进 · L/R 切歌 · ZL/ZR 音量 · Y 随机 · X 播放设置 · B 返回",
     "background_ask": "歌曲还在播放，返回后如何处理？",
     "background_yes": "后台播放",
     "background_no": "退出播放"
@@ -240,6 +255,18 @@
     "detail_note": "备注",
     "detail_body": "响应内容"
   },
+  "errorlog": {
+    "title": "错误日志",
+    "hint": "↑/↓ 滚动 · A 上传 · B 返回",
+    "privacy": "下方是完整的上传内容。包含应用版本、随机设备标识、系统环境（固件、内存、存储）与崩溃/播放错误信息；URL 与本地路径已脱敏，不含账号、Cookie、文件名与播放记录。",
+    "crash_hint": "上次运行未正常退出，已记录。",
+    "upload": "上传日志",
+    "uploading": "上传中…",
+    "ok": "上传成功，感谢反馈！",
+    "failed": "上传失败，请检查网络后重试。",
+    "confirm_title": "上传错误日志",
+    "confirm": "确认上传上方内容？\n包含应用版本、随机设备标识、系统环境、错误与系统崩溃信息；URL 与路径已脱敏，不含账号等隐私数据。"
+  },
   "profile": {
     "section": {
       "provider": "网盘",
@@ -263,6 +290,11 @@
     "desktop": "添加到桌面",
     "desktop_warn": "安装桌面图标可能导致ban机，请再次确认",
     "ok": "确定",
+    "cache": "清理缓存",
+    "cache_size": "清理缓存 {0}",
+    "cache_confirm": "清理缩略图缓存（当前占用 {0}）？\n只删除本机缓存图片，不影响网盘文件。",
+    "cache_cleared": "已清理 {0} 缩略图缓存",
+    "error_report": "错误日志（可上传）",
     "check_update": "检查更新",
     "changelog": "更新历史",
     "changelog_hint": "↑/↓ 浏览  B 返回",
@@ -278,22 +310,70 @@
     "controls_hint": "↑/↓ 浏览  B 返回",
     "features_intro": "把网盘搬上 Switch：浏览文件、上传与下载、在线播放、查看图片、打开 PDF / EPUB，并内置网络日志方便排查问题。顶部栏右侧会一直显示当前网盘。",
     "feature": {
-      "drives": { "title": "多网盘支持", "detail": "夸克、阿里、115 与百度网盘，随时一键切换" },
-      "login": { "title": "扫码登录", "detail": "手机 App 扫码登录，凭据只保存在本机" },
-      "browse": { "title": "文件浏览", "detail": "网格与列表两种视图，按时间或名称排序" },
-      "manage": { "title": "文件管理", "detail": "新建文件夹、重命名、删除与跨目录移动" },
-      "play": { "title": "视频播放", "detail": "libmpv 硬件解码，直连与转码地址均可播放" },
-      "speed": { "title": "倍速播放", "detail": "按 L3 调整，0.5x 到 2.0x，退出后仍保留" },
-      "resume": { "title": "记忆进度", "detail": "自动记录播放位置，下次从上次处继续" },
-      "subtitle": { "title": "外挂字幕", "detail": "自动匹配同目录 SRT / ASS / SSA / VTT 字幕" },
-      "quality": { "title": "清晰度切换", "detail": "多码率视频按 Y 选择原画、4K、超清或高清" },
-      "photo": { "title": "图片查看", "detail": "原图加载，L / R 翻页，B 返回列表" },
-      "document": { "title": "文档阅读", "detail": "直接打开 PDF 与 EPUB，分页阅读，EPUB 支持插图与自动换行" },
-      "download": { "title": "下载到本机", "detail": "保存到 SD 卡，支持队列、多选与失败重试" },
-      "upload": { "title": "上传到网盘", "detail": "把 SD 卡里的文件上传到网盘，进度与结果在传输管理查看" },
-      "account": { "title": "账号总览", "detail": "头像、昵称、会员状态与容量占用一目了然" },
-      "cache": { "title": "封面缓存", "detail": "缩略图落盘保存，再次进入立即显示" },
-      "log": { "title": "网络日志", "detail": "内置请求记录与状态，排查问题无需电脑" }
+      "drives": {
+        "title": "多网盘支持",
+        "detail": "夸克、阿里、115 与百度网盘，随时一键切换"
+      },
+      "login": {
+        "title": "扫码登录",
+        "detail": "手机 App 扫码登录，凭据只保存在本机"
+      },
+      "browse": {
+        "title": "文件浏览",
+        "detail": "网格与列表两种视图，按时间或名称排序"
+      },
+      "manage": {
+        "title": "文件管理",
+        "detail": "新建文件夹、重命名、删除与跨目录移动"
+      },
+      "play": {
+        "title": "视频播放",
+        "detail": "libmpv 硬件解码，直连与转码地址均可播放"
+      },
+      "speed": {
+        "title": "倍速播放",
+        "detail": "按 X 打开播放设置，0.5x 到 2.0x，退出后仍保留"
+      },
+      "resume": {
+        "title": "记忆进度",
+        "detail": "自动记录播放位置，下次从上次处继续"
+      },
+      "subtitle": {
+        "title": "外挂字幕",
+        "detail": "自动匹配同目录 SRT / ASS / SSA / VTT 字幕"
+      },
+      "quality": {
+        "title": "清晰度切换",
+        "detail": "多码率视频在播放设置（X）中选择原画、4K、超清或高清"
+      },
+      "photo": {
+        "title": "图片查看",
+        "detail": "原图加载，L / R 翻页，B 返回列表"
+      },
+      "document": {
+        "title": "文档阅读",
+        "detail": "直接打开 PDF 与 EPUB，分页阅读，EPUB 支持插图与自动换行"
+      },
+      "download": {
+        "title": "下载到本机",
+        "detail": "保存到 SD 卡，支持队列、多选与失败重试"
+      },
+      "upload": {
+        "title": "上传到网盘",
+        "detail": "把 SD 卡里的文件上传到网盘，进度与结果在传输管理查看"
+      },
+      "account": {
+        "title": "账号总览",
+        "detail": "头像、昵称、会员状态与容量占用一目了然"
+      },
+      "cache": {
+        "title": "封面缓存",
+        "detail": "缩略图落盘保存，再次进入立即显示"
+      },
+      "log": {
+        "title": "网络日志",
+        "detail": "内置请求记录与状态，排查问题无需电脑"
+      }
     },
     "controls_title": "操作指南",
     "controls_intro": "下面按页面列出全部按键。用「/」分隔的两个按键作用相同，「R3 / L3」指按下右 / 左摇杆。",
@@ -318,13 +398,18 @@
       "player_volume": "音量 + / −",
       "player_seek30": "快退 / 快进 30 秒",
       "player_episode": "上一集 / 下一集",
-      "player_loop": "循环模式：关闭 / 单集 / 列表",
-      "player_quality": "选择清晰度",
-      "player_subtitle": "选择字幕或关闭字幕",
-      "player_playlist": "打开播放目录（同目录视频）",
-      "player_aspect": "切换画面比例：原始 / 拉伸填满",
-      "player_speed": "调整播放倍速",
+      "player_settings": "播放设置：倍速 / 画面比例 / 清晰度 / 字幕音轨 / 循环 / 睡眠定时",
+      "player_playlist": "Y：打开播放目录（同目录视频）",
       "player_exit": "退出播放并保存进度",
+      "audio_title": "音乐播放",
+      "audio_toggle": "播放 / 暂停当前曲目",
+      "audio_select": "在播放队列中选择曲目，按 A 播放",
+      "audio_seek": "快退 / 快进 10 秒",
+      "audio_track": "上一首 / 下一首",
+      "audio_volume": "音量 − / +",
+      "audio_shuffle": "切换随机播放",
+      "audio_settings": "播放设置：倍速 / 循环 / 睡眠定时",
+      "audio_back": "返回；音乐继续在后台播放",
       "image_title": "图片查看",
       "image_page": "上一张 / 下一张",
       "image_back": "返回文件列表",
@@ -355,7 +440,46 @@
     "about_follow_platform": "抖音",
     "about_follow_name": "爱柯基",
     "about_follow_id": "抖音号：40054844563",
-    "about_follow_hint": "用抖音扫码关注，获取版本更新与使用技巧"
+    "about_follow_hint": "用抖音扫码关注，获取版本更新与使用技巧",
+    "settings": "设置"
+  },
+  "settings": {
+    "title": "设置",
+    "hint": "↑/↓ 浏览  A 调整  B 返回",
+    "section_playback": "播放",
+    "section_maintenance": "存储与更新",
+    "hwdec": "硬件解码",
+    "hwdec_detail": "用主机 GPU 解码视频，关闭后全部交给 CPU",
+    "hwdec_method": "解码方式",
+    "hwdec_auto": "自动",
+    "hwdec_nvtegra": "硬件直出",
+    "hwdec_nvtegra_copy": "硬件拷贝",
+    "hwdec_software": "软件解码",
+    "low_quality": "低画质解码",
+    "low_quality_detail": "跳过部分解码步骤，降低 CPU 占用",
+    "show_hint": "显示操作提示",
+    "show_hint_detail": "播放时显示按键操作提示",
+    "boot_splash": "启动动画",
+    "boot_splash_detail": "启动时播放 Switch 风格的开场动画",
+    "status_bar": "系统状态栏",
+    "status_bar_detail": "在首页底部显示电池、网络、时间与按键提示",
+    "section_general": "通用",
+    "section_diagnostics": "诊断",
+    "licenses": "开源许可",
+    "restart_hint": "硬件解码、启动动画与状态栏的改动将在下次启动应用后生效",
+    "version": "版本"
+  },
+  "license": {
+    "title": "开源许可",
+    "hint": "↑/↓ 浏览  B 返回",
+    "intro": "AnyCloud 基于以下开源项目构建，感谢每一位作者的贡献。"
+  },
+  "announcement": {
+    "later": "稍后提醒",
+    "ok": "知道了",
+    "snooze_1d": "1 天后提醒",
+    "snooze_3d": "3 天后提醒",
+    "snooze_7d": "7 天后提醒"
   },
   "update": {
     "found": "发现新版本",

@@ -27,6 +27,7 @@
 #include <borealis/core/thread.hpp>
 #include <nlohmann/json.hpp>
 
+#include "cloud/util/error_log.hpp"
 #include "nxkit/http_client.hpp"
 #include "nxkit/paths.hpp"
 
@@ -1216,15 +1217,30 @@ std::vector<DownloadTask> DownloadManager::snapshot() const {
 void DownloadManager::update(const std::shared_ptr<TaskState>& state,
                              std::function<void(TaskState&)> mutate) {
     bool finished = false;
+    std::string failure;
     {
         std::lock_guard<std::mutex> lock(mutex);
+        const DownloadState before = state->state;
         mutate(*state);
         finished = state->state == DownloadState::Done ||
                    state->state == DownloadState::Failed ||
                    state->state == DownloadState::Cancelled;
+        // One breadcrumb per task that turns failed; repeated updates for the
+        // same task are ignored.
+        if (before != DownloadState::Failed &&
+            state->state == DownloadState::Failed) {
+            failure = std::string("transfer: 失败 kind=") +
+                      (state->kind == TransferKind::Upload ? "upload"
+                                                           : "download") +
+                      " provider=" + state->provider +
+                      " error=" +
+                      (state->error.empty() ? std::string("unknown")
+                                            : state->error);
+        }
     }
     // Persist history whenever a task reaches a final state.
     if (finished) this->saveHistory();
+    if (!failure.empty()) ErrorLog::instance().writeScrubbed(failure);
 }
 
 }  // namespace cloud

@@ -630,7 +630,12 @@ void MPVCore::eventMainLoop() {
                 auto log = (mpv_event_log_message*)event->data;
                 if (log->log_level <= MPV_LOG_LEVEL_ERROR) {
                     brls::Logger::error("{}: {}", log->prefix, log->text);
-                    diagLog(fmt::format("{}: {}", log->prefix, log->text));
+                    const std::string text =
+                        fmt::format("{}: {}", log->prefix, log->text);
+                    diagLog(text);
+                    // Let the app mirror decoder / demuxer errors into its
+                    // crash report (scrubbed there).
+                    if (LOG_CALLBACK) LOG_CALLBACK("error", text);
                 } else if (log->log_level <= MPV_LOG_LEVEL_WARN) {
                     brls::Logger::warning("{}: {}", log->prefix, log->text);
                 } else if (log->log_level <= MPV_LOG_LEVEL_INFO) {
@@ -675,9 +680,11 @@ void MPVCore::eventMainLoop() {
                     mpv_error_code = node->error;
                     brls::Logger::error("========> MPV ERROR: {}",
                                         mpv_error_string(node->error));
-                    diagLog(fmt::format("END_FILE error code={} ({})",
-                                        node->error,
-                                        mpv_error_string(node->error)));
+                    const std::string text =
+                        fmt::format("END_FILE error code={} ({})", node->error,
+                                    mpv_error_string(node->error));
+                    diagLog(text);
+                    if (LOG_CALLBACK) LOG_CALLBACK("error", text);
                     mpvCoreEvent.fire(MpvEventEnum::MPV_FILE_ERROR);
                 }
                 break;

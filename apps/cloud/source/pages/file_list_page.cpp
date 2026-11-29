@@ -54,6 +54,7 @@ static const char* kIconViewGrid  = "\uE8F0";  // view_module
 static const char* kIconNewFolder = "\uE2C7";  // create_new_folder
 static const char* kIconUpload    = "\uE2C6";  // file_upload
 static const char* kIconRefresh   = "\uE5D5";  // refresh
+static const char* kIconSearch    = "\uE8B6";  // search
 
 static void listLog(const std::string& line) {
 #ifdef __SWITCH__
@@ -1112,6 +1113,19 @@ void FileListPage::setup() {
     this->subtitleLabel->setMargins(0, 12, 0, 16);
     titleRow->addView(this->subtitleLabel);
 
+    if (this->mode == Mode::Browse) {
+        brls::Button* search = new brls::Button();
+        search->setStyle(&brls::BUTTONSTYLE_BORDERLESS);
+        search->setFontSize(24);
+        search->setMargins(0, 0, 0, 12);
+        search->setText(kIconSearch);
+        search->registerClickAction([this](brls::View*) {
+            this->promptSearch();
+            return true;
+        });
+        titleRow->addView(search);
+    }
+
     this->viewToggle = new brls::Button();
     this->viewToggle->setStyle(&brls::BUTTONSTYLE_BORDERLESS);
     this->viewToggle->setFontSize(24);
@@ -1246,6 +1260,11 @@ void FileListPage::buildHome() {
 }
 
 void FileListPage::updateBreadcrumb() {
+    if (this->searching) {
+        this->breadcrumb->setText(
+            brls::getStr("cloud/files/search_trail", this->searchKeyword));
+        return;
+    }
     bool picker = this->mode == Mode::Picker;
 
     // One compact trail: "根目录 / 电影 / 2024". There is no big title, so
@@ -1365,6 +1384,9 @@ void FileListPage::refresh() {
         this->refreshRecent();
         return;
     }
+    // A normal reload shows the folder itself, not the previous search hits.
+    this->searching = false;
+    this->searchKeyword.clear();
     if (this->uploadButton)
         this->uploadButton->setVisibility(
             this->provider && this->provider->supportsUpload()
@@ -1505,6 +1527,111 @@ void FileListPage::toggleViewMode() {
         this->grid->reloadData();
     }
 }
+
+void FileListPage::promptSearch() {
+    if (this->mode != Mode::Browse) return;
+    brls::Application::getImeManager()->openForText(
+        [this, alive = this->alive](std::string keyword) {
+            if (!*alive || keyword.empty()) return;
+            this->searchKeyword = keyword;
+            this->runSearch();
+        },
+        "cloud/files/search"_i18n, "", 64, this->searchKeyword);
+}
+
+void FileListPage::runSearch() {
+    if (this->searchKeyword.empty() || !this->provider) return;
+    this->searching = true;
+    this->requestSeq += 1;
+    this->loading = false;
+    this->page = 0;
+    this->total = -1;
+
+    auto* source = (FileListDataSource*)this->dataSource;
+    source->files.clear();
+    this->showGrid();
+    this->grid->reloadData();
+    this->subtitleLabel->setText("cloud/files/searching"_i18n);
+    this->updateBreadcrumb();
+
+    const std::string dirId = this->pathStack.back().first;
+    const std::string keyword = this->searchKeyword;
+    const uint64_t seq = this->requestSeq;
+    this->provider->searchFiles(
+        dirId, keyword,
+        [this, alive = this->alive, dirId, keyword,
+         seq](const std::vector<DriveFile>& files, int total,
+              const std::string& error) {
+            brls::sync([this, alive, dirId, keyword, seq, files, total,
+                        error] {
+                if (!*alive || seq != this->requestSeq || !this->searching)
+                    return;
+                if (dirId != this->pathStack.back().first ||
+                    keyword != this->searchKeyword)
+                    return;
+                this->applySearchResults(files, error);
+            });
+        });
+}
+
+void FileListPage::applySearchResults(const std::vector<DriveFile>& files,
+                                      const std::string& error) {
+    if (!error.empty()) {
+        this->searching = false;
+        this->searchKeyword.clear();
+        this->showErrorState(error);
+        this->updateBreadcrumb();
+        return;
+    }
+
+    auto* source = (FileListDataSource*)this->dataSource;
+    source->files.clear();
+    for (auto file : files) {
+        if (isSystemJunk(file.name)) continue;
+        if (this->mode == Mode::Picker && !file.isDir) continue;
+        file.parentId = this->pathStack.back().first;
+        source->files.push_back(std::move(file));
+    }
+    this->applySort();
+    this->total = (int)source->files.size();
+    this->updateBreadcrumb();
+    this->updateSubtitle();
+
+    if (source->files.empty()) {
+        this->grid->setVisibility(brls::Visibility::GONE);
+        this->emptyView->setVisibility(brls::Visibility::VISIBLE);
+        this->emptyView->setContent(
+            CloudEmptyView::Mode::Empty,
+            brls::getStr("cloud/files/search_empty_title", this->searchKeyword),
+            "cloud/files/search_empty_desc"_i18n);
+        this->emptyView->setAction("cloud/files/search_clear"_i18n,
+                                   [this] { this->exitSearch(); });
+        if (isFocusWithin(brls::Application::getCurrentFocus(), this->grid)) {
+            if (auto* target = this->emptyView->focusTarget())
+                brls::Application::giveFocus(target);
+        }
+        return;
+    }
+
+    this->showGrid();
+    this->grid->reloadData();
+    this->grid->setDefaultCellFocus(0);
+    this->grid->setContentOffsetY(0, false);
+    // Cells are laid out after the next frame; focusing the grid too early
+    // leaves the cursor on the search button.
+    auto alive = this->alive;
+    brls::delay(150, [this, alive] {
+        if (*alive) brls::Application::giveFocus(this->grid);
+    });
+}
+
+void FileListPage::exitSearch() {
+    if (!this->searching && this->searchKeyword.empty()) return;
+    this->searching = false;
+    this->searchKeyword.clear();
+    this->refresh();
+}
+
 
 void FileListPage::loadNextPage() {
     if (this->mode == Mode::Recent) return;
@@ -1659,6 +1786,11 @@ void FileListPage::enterFolder(const std::string& dirId,
 bool FileListPage::onBackRequested() { return this->goUp(); }
 
 bool FileListPage::goUp() {
+    // B leaves the search results before it leaves the folder.
+    if (this->searching) {
+        this->exitSearch();
+        return true;
+    }
     if (this->pathStack.size() <= 1) return false;  // let the activity pop
     listLog("list: go up depth=" + std::to_string(this->pathStack.size()));
     this->pathStack.pop_back();

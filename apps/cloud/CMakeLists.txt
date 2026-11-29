@@ -127,17 +127,24 @@ nxkit_add_app(cloud
         source/pages/local_dir_page.cpp
         source/pages/local_file_picker.cpp
         source/pages/profile_page.cpp
+        source/pages/settings_page.cpp
+        source/pages/error_log_page.cpp
         source/pages/http_log_page.cpp
         source/pages/info_page.cpp
         source/pages/player_page.cpp
         source/pages/image_viewer.cpp
         source/pages/text_reader.cpp
         source/ui/cloud_empty_view.cpp
+        source/ui/boot_splash.cpp
+        source/ui/status_bar.cpp
         source/ui/now_playing_overlay.cpp
         source/ui/popup.cpp
         source/util/audio_name.cpp
+        source/util/announcement.cpp
+        source/util/analytics.cpp
         source/util/book_text.cpp
         source/util/crypto.cpp
+        source/util/error_log.cpp
         source/util/file_upload.cpp
         source/util/http_headers.cpp
         source/util/text_encoding.cpp

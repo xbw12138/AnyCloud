@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <memory>
 
 namespace cloud {
 
@@ -41,8 +42,74 @@ bool isAuthError(const std::string& error) {
     return false;
 }
 
-MediaKind DriveFile::mediaKind() const {
-    if (isDir) return MediaKind::None;
+void DriveProvider::searchFiles(
+    const std::string& dirId, const std::string& keyword,
+    std::function<void(const std::vector<DriveFile>& files, int total,
+                       const std::string& error)> callback) {
+    std::string needle = keyword;
+    std::transform(needle.begin(), needle.end(), needle.begin(),
+                   [](unsigned char c) { return (char)std::tolower(c); });
+    if (needle.empty()) {
+        callback(std::vector<DriveFile>{}, 0, "");
+        return;
+    }
+
+    // Walking the folder page by page needs the state to outlive every async
+    // reply. Pages are capped so a huge folder cannot hammer the drive.
+    static const int kScanPageSize = 100;
+    static const int kMaxScanPages = 20;
+    static const size_t kMaxMatches = 500;
+
+    auto matches = std::make_shared<std::vector<DriveFile>>();
+    auto scanned = std::make_shared<int>(0);
+    auto finished = std::make_shared<bool>(false);
+    auto complete = [callback, matches, finished](const std::string& error) {
+        if (*finished) return;
+        *finished = true;
+        callback(*matches, error.empty() ? (int)matches->size() : -1, error);
+    };
+    auto step = std::make_shared<std::function<void()>>();
+    std::weak_ptr<std::function<void()>> weakStep = step;
+    *step = [this, dirId, needle, matches, scanned, complete, weakStep]() {
+        const int next = *scanned + 1;
+        if (next > kMaxScanPages || matches->size() >= kMaxMatches) {
+            complete("");
+            return;
+        }
+        this->listFiles(
+            dirId, next, kScanPageSize,
+            [this, dirId, needle, matches, scanned, complete,
+             weakStep](const std::vector<DriveFile>& files, int total,
+                       const std::string& error) {
+                if (!error.empty()) {
+                    complete(error);
+                    return;
+                }
+                *scanned += 1;
+                for (const auto& file : files) {
+                    std::string name = file.name;
+                    std::transform(name.begin(), name.end(), name.begin(),
+                                   [](unsigned char c) {
+                                       return (char)std::tolower(c);
+                                   });
+                    if (name.find(needle) != std::string::npos)
+                        matches->push_back(file);
+                }
+                const bool more =
+                    (int)files.size() >= kScanPageSize &&
+                    (total < 0 || *scanned * kScanPageSize < total) &&
+                    *scanned < kMaxScanPages && matches->size() < kMaxMatches;
+                if (!more) {
+                    complete("");
+                    return;
+                }
+                if (auto nextStep = weakStep.lock()) (*nextStep)();
+            });
+    };
+    (*step)();
+}
+
+MediaKind DriveFile::mediaKind() const {    if (isDir) return MediaKind::None;
     if (category == 1 ||  // Quark video category
         hasExtension(name, {"mp4", "mkv", "avi", "rmvb", "rm", "flv", "mov",
                             "wmv", "ts", "m2ts", "webm", "mpg", "mpeg", "vob"}))

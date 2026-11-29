@@ -8,6 +8,7 @@
 #include <borealis/core/singleton.hpp>
 #include <fmt/format.h>
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -144,6 +145,12 @@ public:
     inline static std::string PLAYER_HWDEC_METHOD = "auto";
     inline static bool AUTO_PLAY = true;
     inline static int VIDEO_VOLUME = 100;
+
+    /// Optional sink for mpv's own error messages (decoder / demuxer / network
+    /// failures) and for fatal END_FILE errors. Runs on mpv's event thread.
+    inline static std::function<void(const std::string& level,
+                                     const std::string& text)>
+        LOG_CALLBACK;
 
 private:
     mpv_handle* mpv = nullptr;

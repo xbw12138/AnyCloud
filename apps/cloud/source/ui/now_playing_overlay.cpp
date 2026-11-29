@@ -99,13 +99,13 @@ void NowPlayingOverlay::draw(NVGcontext* vg, float x, float y, float width,
             brls::getStr("cloud/player/return_hint").c_str(), nullptr);
 }
 
-void attachNowPlayingOverlay(brls::Box* page) {
+void attachNowPlayingOverlay(brls::Box* page, float bottomMargin) {
     if (!page) return;
 
     NowPlayingOverlay* overlay = new NowPlayingOverlay();
     overlay->setPositionType(brls::PositionType::ABSOLUTE);
     overlay->setPositionRight(40);
-    overlay->setPositionBottom(24);
+    overlay->setPositionBottom(bottomMargin);
     overlay->setWidth(384);
     overlay->setHeight(60);
     page->addView(overlay);

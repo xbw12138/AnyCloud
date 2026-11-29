@@ -103,6 +103,7 @@ extern int32_t sceRandomGetRandomNumber(uint8_t *buf, size_t size);
 #elif defined(__SWITCH__)
 #include <switch/result.h>
 #include <switch/services/csrng.h>
+#include <pthread.h>
 #elif defined(__3DS__)
 #include <3ds/types.h>
 #include <3ds/synchronization.h>
@@ -438,11 +439,20 @@ smb2_random_bytes(void *buf, uint32_t len)
         {
                 Result rc;
 #ifdef __SWITCH__
-                rc = csrngInitialize();
-                if (R_SUCCEEDED(rc)) {
-                        rc = csrngGetRandomBytes(p, len);
-                        csrngExit();
-                }
+                /* csrng is a single process-wide service handle in libnx, so
+                   the old init/get/exit per call was not safe: the SMB bridge
+                   serves range requests from several threads, and one thread
+                   exiting the service under another one's call corrupted the
+                   heap (surfacing later as a crash in an unrelated thread).
+                   Keep the handle open for the process lifetime and only
+                   serialise the calls. */
+                static pthread_mutex_t csrng_lock = PTHREAD_MUTEX_INITIALIZER;
+                static int csrng_ready = 0;
+                pthread_mutex_lock(&csrng_lock);
+                if (!csrng_ready)
+                        csrng_ready = R_SUCCEEDED(csrngInitialize());
+                rc = csrng_ready ? csrngGetRandomBytes(p, len) : -1;
+                pthread_mutex_unlock(&csrng_lock);
 #else
                 /* libctru increments its reference count before publishing the handle. */
                 static LightLock ps_lock = 1;

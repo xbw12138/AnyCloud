@@ -38,6 +38,11 @@ public:
         std::function<void(const std::vector<DriveFile>& files, int total,
                            const std::string& error)> callback) override;
 
+    void searchFiles(
+        const std::string& dirId, const std::string& keyword,
+        std::function<void(const std::vector<DriveFile>& files, int total,
+                           const std::string& error)> callback) override;
+
     void downloadInfo(
         const std::string& fileId,
         std::function<void(const std::string& url, const std::string& headers,

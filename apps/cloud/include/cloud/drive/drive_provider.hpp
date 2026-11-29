@@ -105,6 +105,14 @@ public:
         std::function<void(const std::vector<DriveFile>& files, int total,
                            const std::string& error)> callback) = 0;
 
+    /// Name search inside one folder (case-insensitive substring). The default
+    /// implementation walks the folder page by page, which is what network
+    /// shares (SMB / WebDAV) do; drives with a search API override it.
+    virtual void searchFiles(
+        const std::string& dirId, const std::string& keyword,
+        std::function<void(const std::vector<DriveFile>& files, int total,
+                           const std::string& error)> callback);
+
     /// Direct download url of the original file. `headers` contains the extra
     /// http headers (cookie / referer / ua) the player must send.
     virtual void downloadInfo(

@@ -12,6 +12,7 @@
 #include "cloud/drive/drive_manager.hpp"
 #include "cloud/pages/smb_login_view.hpp"
 #include "cloud/pages/webdav_login_view.hpp"
+#include "cloud/util/error_log.hpp"
 #include "nxkit/http_client.hpp"
 #include "nxkit/ui/qr_login_view.hpp"
 
@@ -102,6 +103,8 @@ void LoginPage::requestQr() {
         brls::sync([this, alive, provider, content, token, error] {
             if (!*alive) return;
             if (!error.empty() || content.empty()) {
+                ErrorLog::instance().write(
+                    "login: 二维码请求失败 provider=" + provider->id());
                 this->qrView->setStatus(error.empty() ? "cloud/login/failed"_i18n : error);
                 this->qrView->setRefreshVisible(true);
                 return;
@@ -181,6 +184,13 @@ void LoginPage::checkQr() {
                         break;
                     case QrStatus::Success:
                         logDebug("qr: success");
+                        {
+                            auto active = DriveManager::instance().current();
+                            ErrorLog::instance().write(
+                                "login: 成功 provider=" +
+                                (active ? active->id()
+                                        : std::string("none")));
+                        }
                         this->finished = true;
                         this->stopPolling();
                         this->qrTokenValue.clear();

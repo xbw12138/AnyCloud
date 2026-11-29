@@ -22,6 +22,7 @@ public:
 /// Adds the overlay to `page` (lower right corner) and binds R3 there to jump
 /// back into the audio player. Pages that are full-screen activities call this
 /// so the pill is visible everywhere, not only in the tab shell.
-void attachNowPlayingOverlay(brls::Box* page);
+/// `bottomMargin` lifts it above the status bar when one is shown.
+void attachNowPlayingOverlay(brls::Box* page, float bottomMargin = 24);
 
 }  // namespace cloud

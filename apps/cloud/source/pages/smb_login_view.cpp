@@ -9,6 +9,7 @@
 #include "cloud/drive/drive_manager.hpp"
 #include "cloud/drive/smb_bridge.hpp"
 #include "cloud/drive/smb_drive.hpp"
+#include "cloud/util/error_log.hpp"
 
 using namespace brls::literals;
 
@@ -310,6 +311,7 @@ void SmbLoginView::connect() {
             if (this->connectButton)
                 this->connectButton->setState(brls::ButtonState::ENABLED);
             if (!ok) {
+                ErrorLog::instance().write(std::string("smb: 连接失败"));
                 this->setStatus(error.empty() ? "cloud/smb/failed"_i18n : error,
                                 true);
                 return;
@@ -319,9 +321,11 @@ void SmbLoginView::connect() {
             // screen: the first media open then only builds a url instead of
             // starting a server in the middle of the player's setup.
             if (SmbBridge::instance().start().empty()) {
+                ErrorLog::instance().write(std::string("smb: 本地桥接启动失败"));
                 this->setStatus("cloud/smb/failed"_i18n, true);
                 return;
             }
+            ErrorLog::instance().write(std::string("smb: 连接成功"));
             // The pages behind this form were built while the share was still
             // unset, so re-activate the drive: that bumps the manager's
             // generation and makes the browser reload at the share root.

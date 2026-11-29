@@ -70,8 +70,10 @@ private:
     /// L / R: moves through the playlist, wrapping only in "loop all" mode.
     void playNextManual();
     void playPreviousManual();
-    /// Cycles off -> one -> all and reports the new mode on screen.
-    void toggleLoopMode();
+    /// Applies a loop mode picked in the X settings menu and reports it.
+    void setLoopMode(LoopMode mode);
+    /// X -> "循环": picks off / one / all directly instead of cycling.
+    void showLoopMenu();
     std::string loopLabel() const;
     /// Audio: ↑ / ↓ move the D-pad cursor through the queue, A starts it.
     void moveSelection(int delta);
@@ -83,6 +85,18 @@ private:
     size_t nextShuffled(bool wrap);
     /// PLUS: opens the directory list so any entry can be started directly.
     void showPlaylistMenu();
+    /// X: one settings menu that holds speed, aspect, loop mode and the
+    /// sleep timer, so those no longer need a key each.
+    void showSettingsMenu();
+    /// PLUS -> "睡眠定时": 30 / 60 / 90 minutes, off by default.
+    void showSleepTimerMenu();
+    /// Schedules "pause and leave the player" after `minutes`.
+    void startSleepTimer(int minutes);
+    void cancelSleepTimer();
+    /// Restores volume / speed / aspect / subtitle state from config.json.
+    void loadPlaybackSettings();
+    /// Writes the settings the user changed in this session to config.json.
+    void storePlaybackSettings();
     void startUrl(const std::string& url, const std::string& headers = "");
     /// Some drive links only answer bounded (<= 4 MB) range requests, which
     /// the demuxer cannot use: pull the file to a local cache in chunks and
@@ -111,10 +125,11 @@ private:
                     float height);
     void showQualityMenu();
     void presentQualityMenu();
-    /// L3: playback speed menu (0.5x - 2.0x).
+    /// X -> settings: playback speed menu (0.5x - 2.0x).
     void showSpeedMenu();
     void applySpeed(double speed);
-    /// R3: video aspect ratio menu (default, 16:9, 4:3, 1:1, 21:9, stretch).
+    /// X -> settings: video aspect ratio menu (default, 16:9, 4:3, 1:1, 21:9,
+    /// stretch).
     void showAspectMenu();
     void applyAspect(int index, bool notify);
     /// Looks for subtitle files next to the current video and auto-loads the
@@ -170,10 +185,16 @@ private:
     bool shuffleRoundUsed = false;
     /// What happens when the last file ends (X cycles it).
     LoopMode loopMode = LoopMode::Off;
-    /// Playback speed picked with the L3 menu; reapplied on every load.
+    /// Playback speed picked in the X settings menu; reapplied on every load.
     double playbackSpeed = 1.0;
-    /// Aspect ratio picked with the R3 menu; 0 keeps the video's own ratio.
+    /// Aspect ratio picked in the X settings menu; 0 keeps the video's ratio.
     int aspectIndex = 0;
+    /// Videos start with subtitles on; the track menu can turn them off and
+    /// the choice is remembered for the next video.
+    bool subtitlesEnabled = true;
+    /// "显示底部提示栏" in Settings: hides the persistent key hint under the
+    /// video / at the bottom of the audio stage.
+    bool showKeyHint = true;
 
     std::vector<VideoStream> streams;
     int streamIndex = -1;
@@ -239,6 +260,10 @@ private:
     brls::Label* hintLabel = nullptr;
     /// Pending `brls::delay` id used to hide the OSD.
     size_t osdTimer = 0;
+    /// Pending sleep timer (minutes picked in the play menu), 0 when off.
+    size_t sleepTimer = 0;
+    /// Minutes the running sleep timer was set to, 0 when off.
+    int sleepMinutes = 0;
     /// Video volume meter: percentage to draw and how long it stays visible.
     int volumePercent = -1;
     bool volumeVisible = false;

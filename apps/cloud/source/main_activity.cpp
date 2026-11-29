@@ -4,13 +4,23 @@
 
 #include "cloud/main_activity.hpp"
 
+#include <cstdlib>
+#include <ctime>
+#include <functional>
+#include <vector>
+
 #include "cloud/drive/drive_manager.hpp"
 #include "cloud/drive/music_session.hpp"
 #include "cloud/pages/downloads_page.hpp"
 #include "cloud/pages/file_list_page.hpp"
 #include "cloud/pages/profile_page.hpp"
+#include "cloud/ui/boot_splash.hpp"
 #include "cloud/ui/now_playing_overlay.hpp"
+#include "cloud/ui/status_bar.hpp"
 #include "cloud/update_check.hpp"
+#include "cloud/util/analytics.hpp"
+#include "cloud/util/announcement.hpp"
+#include "nxkit/config.hpp"
 #include "nxkit/ui/auto_tab_frame.hpp"
 
 using namespace brls::literals;
@@ -52,6 +62,124 @@ private:
 
 ProviderBadge* gProviderBadge = nullptr;
 
+/// The intro hands the focus back to the shell when it ends. A dialog pushed
+/// before that moment loses the focus and cannot be picked, so startup dialogs
+/// (announcement / update) are queued until the intro is gone.
+bool gIntroActive = false;
+std::vector<std::function<void()>> gIntroQueue;
+
+void afterIntro(std::function<void()> action) {
+    if (!gIntroActive) {
+        action();
+        return;
+    }
+    gIntroQueue.push_back(std::move(action));
+}
+
+void finishIntro() {
+    gIntroActive = false;
+    std::vector<std::function<void()>> queue;
+    queue.swap(gIntroQueue);
+    for (auto& action : queue) {
+        // Defer one frame: the intro is still being removed from the tree
+        // when this runs, and a dialog must be pushed on a clean focus.
+        brls::sync([action = std::move(action)] { action(); });
+    }
+}
+
+/// "Remind me later": keep the announcement unseen for N days.
+void snoozeAnnouncement(const Announcement& announcement, int days) {
+    auto& config = nxkit::Config::instance();
+    config.setString("announce.snoozeId", std::to_string(announcement.id));
+    config.setString("announce.snoozeUntil",
+                     std::to_string((long long)time(nullptr) +
+                                    (long long)days * 86400));
+    config.save();
+}
+
+/// The dialog only has two buttons, so the delay is picked from a second list.
+void showSnoozeMenu(const Announcement& announcement) {
+    std::vector<std::string> options = {
+        brls::getStr("cloud/announcement/snooze_1d"),
+        brls::getStr("cloud/announcement/snooze_3d"),
+        brls::getStr("cloud/announcement/snooze_7d")};
+    brls::Application::pushActivity(new brls::Activity(new brls::Dropdown(
+        brls::getStr("cloud/announcement/later"), options,
+        [announcement](int choice) {
+            if (choice < 0) return;
+            snoozeAnnouncement(announcement, choice == 0 ? 1 : (choice == 1 ? 3 : 7));
+        })));
+}
+
+/// Announcement dialog: wide label so long paragraphs wrap instead of running
+/// off the dialog (the stock text dialog does not constrain its label).
+void showAnnouncementDialog(const Announcement& announcement) {
+    brls::Theme theme = brls::Application::getTheme();
+
+    brls::Box* content = new brls::Box(brls::Axis::COLUMN);
+    content->setWidth(720);
+    content->setPadding(26, 34, 26, 34);
+    content->setAlignItems(brls::AlignItems::STRETCH);
+
+    brls::Label* title = new brls::Label();
+    title->setText(announcement.title);
+    title->setFontSize(22);
+    title->setTextColor(theme["cloud/text"]);
+    title->setWidthPercentage(100);
+    title->setSingleLine(false);
+    content->addView(title);
+
+    brls::Label* body = new brls::Label();
+    body->setText(announcement.body);
+    body->setFontSize(16);
+    body->setLineHeight(1.5f);
+    body->setTextColor(theme["cloud/text"]);
+    body->setWidthPercentage(100);
+    body->setSingleLine(false);
+    body->setMarginTop(14);
+    content->addView(body);
+
+    brls::Dialog* dialog = new brls::Dialog(content);
+    dialog->addButton(brls::getStr("cloud/announcement/later"), [announcement] {
+        showSnoozeMenu(announcement);
+    });
+    dialog->addButton(brls::getStr("cloud/announcement/ok"), [announcement] {
+        auto& config = nxkit::Config::instance();
+        config.setString("announce.lastId", std::to_string(announcement.id));
+        config.remove("announce.snoozeId");
+        config.remove("announce.snoozeUntil");
+        config.save();
+    });
+    dialog->open();
+}
+
+/// Shows the latest published announcement once per device: the last id that
+/// was displayed is kept in config.json, so re-opening the app stays quiet.
+void checkAnnouncement() {
+    fetchAnnouncement([](bool ok, const Announcement& announcement,
+                         const std::string& error) {
+        (void)error;
+        if (!ok || announcement.id == 0 || announcement.title.empty()) return;
+
+        auto& config = nxkit::Config::instance();
+        const std::string seen = config.getString("announce.lastId", "0");
+        const uint64_t lastId = (uint64_t)std::strtoull(seen.c_str(), nullptr, 10);
+        if (announcement.id <= lastId) return;
+
+        // "Remind me later" was picked for this very announcement and the
+        // delay has not elapsed yet.
+        if (config.getString("announce.snoozeId", "0") ==
+            std::to_string(announcement.id)) {
+            const uint64_t until = (uint64_t)std::strtoull(
+                config.getString("announce.snoozeUntil", "0").c_str(), nullptr,
+                10);
+            if ((uint64_t)time(nullptr) < until) return;
+        }
+
+        brls::sync([announcement] { showAnnouncementDialog(announcement); });
+    });
+}
+
 }  // namespace
 
 void focusDownloadsTab() {
@@ -66,7 +194,7 @@ void refreshProviderBadge() {
 }
 
 static void addTab(AutoTabFrame* tabs, const std::string& label,
-                   TabViewCreator creator) {
+                   const std::string& pageKey, TabViewCreator creator) {
     AutoSidebarItem* item = new AutoSidebarItem();
     // Plain items take the active background colour, so the current section is
     // a single accent pill instead of a heavy tab bar.
@@ -77,11 +205,19 @@ static void addTab(AutoTabFrame* tabs, const std::string& label,
     item->setHighlightCornerRadius(20);
     item->setPadding(0, 22, 0, 22);
     item->setMargins(0, 3, 0, 3);
+    // PV: one event per tab activation (the first tab fires during addTab).
+    item->getActiveEvent()->subscribe(
+        [pageKey](brls::View*) { reportUsage("page", pageKey); });
     tabs->addTab(item, std::move(creator));
 }
 
 brls::View* MainActivity::createContentView() {
     brls::Theme theme = brls::Application::getTheme();
+
+    const bool showSplash =
+        nxkit::Config::instance().getBool("ui.boot_splash", true);
+    gIntroActive = showSplash;
+    gIntroQueue.clear();
 
     AutoTabFrame* tabs = new AutoTabFrame();
     // Minimal top navigation: the home screen owns the rest of the display.
@@ -102,12 +238,15 @@ brls::View* MainActivity::createContentView() {
     tabs->setItemActiveTextColor(nvgRGB(255, 255, 255));
     tabs->setItemDefaultBackgroundColor(nvgRGBA(0, 0, 0, 0));
 
-    addTab(tabs, "cloud/tab/recent"_i18n, [] {
+    addTab(tabs, "cloud/tab/recent"_i18n, "recent", [] {
         return new FileListPage(FileListPage::Mode::Recent);
     });
-    addTab(tabs, "cloud/tab/files"_i18n, [] { return new FileListPage(); });
-    addTab(tabs, "cloud/tab/downloads"_i18n, [] { return new DownloadPage(); });
-    addTab(tabs, "cloud/tab/profile"_i18n, [] { return new ProfilePage(); });
+    addTab(tabs, "cloud/tab/files"_i18n, "files",
+           [] { return new FileListPage(); });
+    addTab(tabs, "cloud/tab/downloads"_i18n, "downloads",
+           [] { return new DownloadPage(); });
+    addTab(tabs, "cloud/tab/profile"_i18n, "profile",
+           [] { return new ProfilePage(); });
 
     // Active drive badge, right-aligned in the bar. It opens the drive picker,
     // so switching is possible from any tab.
@@ -136,10 +275,17 @@ brls::View* MainActivity::createContentView() {
         if (!ok || !info.available) return;
         brls::sync([info] {
             brls::delay(1200, [info] {
-                presentUpdateResult(info, true, std::string(), false);
+                afterIntro([info] {
+                    presentUpdateResult(info, true, std::string(), false);
+                });
             });
         });
     });
+
+    // Usage stats (launch PV + device UV) and the startup announcement. The
+    // announcement dialog waits for the intro to end.
+    reportUsage("open");
+    afterIntro([] { checkAnnouncement(); });
 
     // Wrap the tabs so the "now playing" pill can float over every section.
     brls::Box* root = new brls::Box(brls::Axis::COLUMN);
@@ -148,8 +294,20 @@ brls::View* MainActivity::createContentView() {
     tabs->setGrow(1);
     root->addView(tabs);
 
-    // "Now playing" pill + R3 back to the player, shared with the viewers.
-    attachNowPlayingOverlay(root);
+    // Status bar under the tabs: battery / network / clock on the left, a
+    // fixed "B back, A confirm" pair on the right. Toggle lives in Settings.
+    const bool statusBar =
+        nxkit::Config::instance().getBool("ui.status_bar", true);
+    if (statusBar) root->addView(new StatusBarView());
+
+    // "Now playing" pill + R3 back to the player, shared with the viewers. It
+    // sits above the status bar when that one is visible.
+    attachNowPlayingOverlay(root, statusBar ? 24.0f + 73.0f : 24.0f);
+
+    // Switch-style intro on top of everything; it removes itself once the
+    // animation is over and hands focus back to the shell. Can be turned off
+    // in Settings.
+    if (showSplash) root->addView(new BootSplashView(root, finishIntro));
 
     return root;
 }
