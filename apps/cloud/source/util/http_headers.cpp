@@ -74,6 +74,9 @@ void startMpvStream(const std::string& url, const std::string& headers) {
     mpv.reset();
     // Restore hwdec as well: a previous file may have fallen back to software.
     mpv.command_async("set", "hwdec", "auto");
+    // ffmpeg's concat demuxer rejects its own entries ("Unsafe file name")
+    // unless safe mode is off, and the relay's segment urls are http links.
+    mpv.command_async("set", "demuxer-lavf-o", "safe=0");
     // ffmpeg would send mpv's own (Lavf/mpv) User-Agent instead of the one the
     // provider signed the link with, which makes some CDNs answer 403.
     std::string userAgent = headerValue(headers, "User-Agent");

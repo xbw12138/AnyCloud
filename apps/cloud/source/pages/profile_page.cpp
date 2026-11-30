@@ -419,12 +419,11 @@ void ProfilePage::build() {
         new ActionTile("cloud/profile/refresh"_i18n, [this] { this->refreshAccount(); });
     this->refreshTile->setWidth(0);
     this->refreshTile->setGrow(1);
+    // The gap rides on the refresh tile instead of a spacer view: while signed
+    // out the refresh tile is hidden, and a spacer would leave the login button
+    // visibly inset from the right edge.
+    this->refreshTile->setMarginRight(16);
     actions->addView(this->refreshTile);
-
-    brls::Box* gap = new brls::Box();
-    gap->setWidth(16);
-    gap->setHeight(1);
-    actions->addView(gap);
 
     this->accountTile =
         new ActionTile("cloud/profile/logout"_i18n, [this] {

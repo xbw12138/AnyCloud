@@ -78,10 +78,24 @@ brls::View* LoginPage::createContentView() {
     box->addView(title);
 
     this->qrView = new nxkit::QRLoginView();
+    // The scan view is the only thing on the page, and the refresh button is
+    // hidden while a fresh code is on screen; without a focusable view here the
+    // focus stays on the page underneath.
+    this->qrView->setFocusable(true);
     this->qrView->setOnRefresh([this] { this->requestQr(); });
     box->addView(this->qrView);
 
+    // Borealis does not pop activities on B by itself.
+    box->registerAction("hints/back"_i18n, brls::BUTTON_B,
+                        [](brls::View*) {
+                            brls::Application::popActivity();
+                            return true;
+                        });
+
     this->requestQr();
+    // pushActivity() only focuses the content view itself, not a focusable
+    // child, so move the focus into the page once it is laid out.
+    brls::sync([view = this->qrView] { brls::Application::giveFocus(view); });
     return box;
 }
 

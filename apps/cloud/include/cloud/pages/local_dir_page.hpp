@@ -24,6 +24,8 @@ public:
 
 private:
     void load(const std::string& path);
+    /// Rebuilds the clickable path crumbs for the current directory.
+    void buildBreadcrumb();
     void promptNewDir();
     void confirm();
 
@@ -31,7 +33,9 @@ private:
     std::string startDirectory;
     std::string currentDirectory;
     brls::Box* listBox = nullptr;
-    brls::Label* pathLabel = nullptr;
+    brls::ScrollingFrame* scrollFrame = nullptr;
+    brls::Box* crumbBox = nullptr;
+    brls::Label* targetLabel = nullptr;
 };
 
 }  // namespace cloud

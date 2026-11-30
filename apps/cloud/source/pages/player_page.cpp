@@ -26,6 +26,7 @@
 #include "cloud/util/audio_name.hpp"
 #include "cloud/util/error_log.hpp"
 #include "cloud/util/http_headers.hpp"
+#include "cloud/util/range_relay.hpp"
 #include "cloud/util/text_encoding.hpp"
 #include "cpr/async.h"
 #include "nxkit/config.hpp"
@@ -89,6 +90,57 @@ void audioDrawBold(NVGcontext* vg, float x, float y, const std::string& text,
     nvgText(vg, x, y, text.c_str(), nullptr);
     nvgText(vg, x + 0.6f, y, text.c_str(), nullptr);
 }
+
+/// Rotating arc with a caption, drawn while the video has no frame yet. It is
+/// painted instead of built from widgets so it stays transparent: an opaque
+/// loading card over the picture looked like a broken player.
+class LoadingSpinner : public brls::View {
+public:
+    LoadingSpinner() {
+        this->setFocusable(false);
+        this->setWidth(84);
+        this->setHeight(84);
+    }
+
+    void setCaption(std::string value) { this->caption = std::move(value); }
+
+    void draw(NVGcontext* vg, float x, float y, float width, float height,
+              brls::Style style, brls::FrameContext* ctx) override {
+        if (width <= 0 || height <= 0) return;
+        nvgFontFaceId(vg, brls::Application::getDefaultFont());
+        const float radius = std::min(width, height) * 0.34f;
+        const float cx = x + width * 0.5f;
+        const float cy = y + height * 0.5f;
+        const double now =
+            std::chrono::duration<double>(
+                std::chrono::steady_clock::now().time_since_epoch())
+                .count();
+        const float start = (float)(fmod(now, 1.2) / 1.2 * 2.0 * M_PI);
+
+        nvgBeginPath(vg);
+        nvgCircle(vg, cx, cy, radius);
+        nvgStrokeWidth(vg, 4.0f);
+        nvgStrokeColor(vg, nvgRGBA(255, 255, 255, 40));
+        nvgStroke(vg);
+
+        nvgBeginPath(vg);
+        nvgArc(vg, cx, cy, radius, start, start + (float)(M_PI * 1.35), NVG_CW);
+        nvgLineCap(vg, NVG_ROUND);
+        nvgStrokeWidth(vg, 4.0f);
+        nvgStrokeColor(vg, nvgRGBA(255, 255, 255, 240));
+        nvgStroke(vg);
+
+        if (!this->caption.empty()) {
+            nvgFontSize(vg, 15.0f);
+            nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_TOP);
+            nvgFillColor(vg, nvgRGBA(255, 255, 255, 205));
+            nvgText(vg, cx, cy + radius + 12.0f, this->caption.c_str(), nullptr);
+        }
+    }
+
+private:
+    std::string caption;
+};
 
 /// Full-screen audio stage, laid out like a widescreen music dashboard: an
 /// immersive blue-purple backdrop, a dim spinning record with a thin tonearm on
@@ -888,6 +940,19 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
 
         this->osdPanel->setVisibility(brls::Visibility::GONE);
         this->addView(this->osdPanel);
+
+        // Absolute and centred so it never touches the OSD layout, and hidden
+        // as soon as the status line leaves the "loading" text.
+        this->spinner = new LoadingSpinner();
+        static_cast<LoadingSpinner*>(this->spinner)
+            ->setCaption("cloud/player/loading"_i18n);
+        this->spinner->setPositionType(brls::PositionType::ABSOLUTE);
+        this->spinner->setPositionLeftPercentage(50);
+        this->spinner->setPositionTopPercentage(50);
+        this->spinner->setTranslationX(-42);
+        this->spinner->setTranslationY(-42);
+        this->spinner->setVisibility(brls::Visibility::GONE);
+        this->addView(this->spinner);
     }
 
 #ifdef NXKIT_WITH_MPV
@@ -1162,6 +1227,8 @@ void PlayerPage::play() {
                         break;
                     }
                 }
+                this->streamDuration =
+                    (double)streams[this->streamIndex].duration;
                 this->startUrl(streams[this->streamIndex].url,
                                this->provider->playbackHeaders());
             });
@@ -1171,6 +1238,9 @@ void PlayerPage::play() {
 
 void PlayerPage::playOriginal() {
     logDebug("player: requesting download info");
+    // The raw link has its own duration; drop any length left by a transcoded
+    // stream so the seek bar does not lie.
+    this->streamDuration = 0;
     const std::string fileId = this->file.id;
     this->provider->downloadInfo(
         this->file.id,
@@ -1191,6 +1261,22 @@ void PlayerPage::playOriginal() {
                     this->setStatus(
                         error.empty() ? "cloud/player/no_stream"_i18n : error);
                     return;
+                }
+                // Baidu only serves bounded ranges of up to 4 MiB; ffmpeg
+                // opens with `Range: bytes=0-` and gets 403 (31326). Route the
+                // link through the local relay, which rewrites each request to
+                // a bounded upstream range.
+                if (this->provider->id() == "baidu" &&
+                    url.rfind("http", 0) == 0) {
+                    const std::string local = RangeRelay::instance().serve(
+                        url, headers, this->file.size);
+                    if (!local.empty()) {
+                        logDebug("player: baidu relay " + local);
+                        this->fallbackHeaders.clear();
+                        this->triedFallbackHeaders = true;
+                        this->startUrl(local, "");
+                        return;
+                    }
                 }
                 // Streaming headers differ from download headers for some
                 // drives (Baidu's CDN rejects the netdisk UA with 403 but the
@@ -1240,6 +1326,7 @@ bool PlayerPage::playAt(size_t index) {
     this->resumePosition = PlaybackStore::instance().position(this->file.id);
     this->streams.clear();
     this->streamIndex = -1;
+    this->streamDuration = 0;
     this->lastUrl.clear();
     this->lastHeaders.clear();
     this->fallbackHeaders.clear();
@@ -1845,27 +1932,29 @@ void PlayerPage::onMpvEvent(int event) {
                         }
                         return out;
                     };
+                    // Always log the body: Baidu reports the real cause
+                    // (error_code 31360 expire / 31362 sign) inside the 403
+                    // payload, and without it the log only said "403".
+                    auto describe = [](const nxkit::HttpResult& value) {
+                        std::string detail = std::to_string(value.status);
+                        if (!value.error.empty())
+                            detail += " error=" + value.error;
+                        if (!value.body.empty())
+                            detail += " body=" + value.body.substr(0, 200);
+                        return detail;
+                    };
                     nxkit::HttpResult result = fetch(headers);
-                    logDebug("player: probe status=" +
-                             std::to_string(result.status) +
-                             (result.error.empty()
-                                  ? " body=" + result.body.substr(0, 120)
-                                  : " error=" + result.error));
+                    logDebug("player: probe status=" + describe(result));
                     if (!altHeaders.empty() && altHeaders != headers) {
                         nxkit::HttpResult alt = fetch(altHeaders);
                         logDebug("player: probe playback status=" +
-                                 std::to_string(alt.status) +
-                                 (alt.error.empty()
-                                      ? " body=" + alt.body.substr(0, 120)
-                                      : " error=" + alt.error));
+                                 describe(alt));
                         if (alt.status >= 200 && alt.status < 300)
                             result = alt;
                     }
                     if (result.status < 400) return;
                     ErrorLog::instance().write(
-                        "player: stream probe failed, http " +
-                        std::to_string(result.status) +
-                        (result.error.empty() ? "" : " " + result.error));
+                        "player: stream probe failed, http " + describe(result));
                     const std::string text =
                         "cloud/player/error"_i18n + "  HTTP " +
                         std::to_string(result.status);
@@ -1907,6 +1996,15 @@ void PlayerPage::onMpvEvent(int event) {
 
 void PlayerPage::setStatus(const std::string& text) {
     this->statusOverride = !text.empty();
+    // The spinner only covers the wait for the first frame; errors and normal
+    // status lines leave the picture alone.
+    if (this->spinner) {
+        const std::string loading = brls::getStr("cloud/player/loading");
+        const bool waiting =
+            !text.empty() && text.compare(0, loading.size(), loading) == 0;
+        this->spinner->setVisibility(waiting ? brls::Visibility::VISIBLE
+                                             : brls::Visibility::GONE);
+    }
     // Video: the status replaces the resolution line in the OSD; audio: it
     // becomes the state line under the record.
     if (this->metaLabel) {
@@ -1922,7 +2020,7 @@ void PlayerPage::updateOsd() {
 
     if (this->isAudio) {
         if (!this->stage) return;
-        const double duration = mpv.duration;
+        const double duration = this->mediaDuration();
         const bool running = !mpv.isPaused() && !mpv.isStopped();
         this->stage->setPlaying(running);
         this->stage->setProgress(mpv.playback_time, duration);
@@ -1947,7 +2045,12 @@ void PlayerPage::updateOsd() {
 
     if (mpv.isStopped()) return;
 
-    const double duration = mpv.duration;
+    // Once the picture is running the arc must go away even if the status line
+    // was never cleared.
+    if (this->spinner && mpv.playback_time > 0)
+        this->spinner->setVisibility(brls::Visibility::GONE);
+
+    const double duration = this->mediaDuration();
     if (this->seekBar)
         this->seekBar->setProgress(duration > 0
                                        ? (float)(mpv.playback_time / duration)
@@ -1984,6 +2087,14 @@ void PlayerPage::updateOsd() {
 #endif
 }
 
+double PlayerPage::mediaDuration() const {
+#ifdef NXKIT_WITH_MPV
+    auto& mpv = nxkit::MPVCore::instance();
+    if (mpv.duration > 0) return mpv.duration;
+#endif
+    return this->streamDuration;
+}
+
 void PlayerPage::seekBy(int64_t seconds) {
 #ifdef NXKIT_WITH_MPV
     auto& mpv = nxkit::MPVCore::instance();
@@ -1993,17 +2104,18 @@ void PlayerPage::seekBy(int64_t seconds) {
     // playback-time update can take a moment to arrive.
     double target = mpv.playback_time + (double)seconds;
     if (target < 0) target = 0;
-    if (mpv.duration > 0 && target > mpv.duration) target = mpv.duration;
+    const double duration = this->mediaDuration();
+    if (duration > 0 && target > duration) target = duration;
 
-    if (this->seekBar && mpv.duration > 0)
-        this->seekBar->setProgress((float)(target / mpv.duration));
-    if (this->stage && mpv.duration > 0)
-        this->stage->setProgress(target, mpv.duration);
+    if (this->seekBar && duration > 0)
+        this->seekBar->setProgress((float)(target / duration));
+    if (this->stage && duration > 0)
+        this->stage->setProgress(target, duration);
     if (this->elapsedLabel)
         this->elapsedLabel->setText(wiliwili::sec2Time((int64_t)target));
     if (this->durationLabel)
         this->durationLabel->setText(
-            mpv.duration > 0 ? wiliwili::sec2Time((int64_t)mpv.duration) : "--:--");
+            duration > 0 ? wiliwili::sec2Time((int64_t)duration) : "--:--");
     if (this->metaLabel)
         this->metaLabel->setText(seconds > 0 ? "cloud/player/forward"_i18n
                                              : "cloud/player/backward"_i18n);
@@ -2201,6 +2313,7 @@ void PlayerPage::presentQualityMenu() {
                 selected == this->streamIndex)
                 return;
             this->streamIndex = selected;
+            this->streamDuration = (double)this->streams[selected].duration;
             this->startUrl(this->streams[selected].url,
                            this->provider->playbackHeaders());
         },

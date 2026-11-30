@@ -40,6 +40,8 @@ public:
 
     void willAppear(bool resetState = false) override;
     brls::View* getDefaultFocus() override;
+    brls::View* getNextFocus(brls::FocusDirection direction,
+                             brls::View* currentView) override;
 
     /// Opens the item at `index` (called by the data source).
     void openItem(size_t index);
@@ -128,9 +130,17 @@ private:
     brls::Button* viewToggle = nullptr;
     /// Kept so its visibility can follow the provider when the drive changes.
     brls::Button* uploadButton = nullptr;
+    /// Header row with the search / view / upload icons, and the icon that
+    /// receives the focus when the D-pad leaves the content area upwards.
+    brls::Box* header = nullptr;
+    brls::View* headerFocus = nullptr;
 
     bool listMode = false;
     SortMode sortMode = SortMode::Time;
+    /// Set when a folder change starts from the list: an empty target folder
+    /// then hands the focus to its own action instead of leaving the page
+    /// without any focused view.
+    bool focusEmptyOnLoad = false;
 
     /// Non-empty while the grid shows search matches instead of the folder.
     std::string searchKeyword;

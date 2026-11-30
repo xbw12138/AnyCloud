@@ -117,6 +117,9 @@ private:
     void showPlayerMessage(const std::string& text);
     int messageToken = 0;
     void seekBy(int64_t seconds);
+    /// mpv's own duration, or the transcoded stream's playlist length when mpv
+    /// has none (the transport stream carries no duration).
+    double mediaDuration() const;
     /// ↑ / ↓: volume, in 5% steps.
     void adjustVolume(int delta);
     /// Video: left-center volume meter, shown for a moment after ↑ / ↓.
@@ -198,6 +201,10 @@ private:
 
     std::vector<VideoStream> streams;
     int streamIndex = -1;
+    /// Playlist length of the transcoded stream being played. mpv reports no
+    /// duration for the transport stream Baidu serves, so the seek bar uses
+    /// this instead.
+    double streamDuration = 0;
 
     /// Subtitle files found in the directory of the current video.
     std::vector<DriveFile> subtitles;
@@ -250,6 +257,8 @@ private:
     brls::Label* titleLabel = nullptr;
     /// Audio page: the whole-screen stage that draws the record and the queue.
     AudioStageView* stage = nullptr;
+    /// Video only: rotating arc shown until the first frame arrives.
+    brls::View* spinner = nullptr;
     /// Video OSD: bottom gradient panel.
     brls::Box* osdPanel = nullptr;
     brls::Label* osdName = nullptr;

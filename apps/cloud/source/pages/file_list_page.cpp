@@ -1077,6 +1077,34 @@ brls::View* FileListPage::getDefaultFocus() {
     return brls::Box::getDefaultFocus();
 }
 
+brls::View* FileListPage::getNextFocus(brls::FocusDirection direction,
+                                       brls::View* currentView) {
+    bool emptyVisible =
+        this->emptyView &&
+        this->emptyView->getVisibility() == brls::Visibility::VISIBLE;
+    // Up out of the empty state has to land on the toolbar. The hidden grid
+    // sits between the two in the child list, and its getDefaultFocus() hands
+    // back a cell that is no longer visible, so the focus silently vanished.
+    if (direction == brls::FocusDirection::UP && emptyVisible &&
+        this->headerFocus && currentView &&
+        isFocusWithin(currentView, this->emptyView))
+        return this->headerFocus;
+    // Coming back down from the toolbar: land on the list, or on the empty
+    // state action when there is nothing to list.
+    if (direction == brls::FocusDirection::DOWN && this->header &&
+        currentView && isFocusWithin(currentView, this->header)) {
+        if (this->grid &&
+            this->grid->getVisibility() == brls::Visibility::VISIBLE) {
+            if (brls::View* cell = this->grid->getDefaultFocus()) return cell;
+        }
+        if (emptyVisible) {
+            if (brls::View* target = this->emptyView->focusTarget())
+                return target;
+        }
+    }
+    return brls::Box::getNextFocus(direction, currentView);
+}
+
 void FileListPage::setup() {
     this->setAxis(brls::Axis::COLUMN);
 
@@ -1089,6 +1117,7 @@ void FileListPage::setup() {
     brls::Theme theme = brls::Application::getTheme();
 
     brls::Box* header = new brls::Box(brls::Axis::COLUMN);
+    this->header = header;
     header->setPadding(14, 40, 10, 40);
 
     brls::Box* titleRow = new brls::Box(brls::Axis::ROW);
@@ -1124,6 +1153,7 @@ void FileListPage::setup() {
             return true;
         });
         titleRow->addView(search);
+        this->headerFocus = search;
     }
 
     this->viewToggle = new brls::Button();
@@ -1137,6 +1167,7 @@ void FileListPage::setup() {
         return true;
     });
     titleRow->addView(this->viewToggle);
+    if (!this->headerFocus) this->headerFocus = this->viewToggle;
 
     brls::Button* refresh = new brls::Button();
     refresh->setStyle(&brls::BUTTONSTYLE_BORDERLESS);
@@ -1299,6 +1330,7 @@ void FileListPage::showGrid() {
 }
 
 void FileListPage::showLoginState() {
+    this->focusEmptyOnLoad = false;
     // The recent page has no grid or header labels: only the empty state is
     // shared between the two layouts.
     if (this->grid) this->grid->setVisibility(brls::Visibility::GONE);
@@ -1356,14 +1388,36 @@ void FileListPage::showEmptyState() {
     }
     this->updateSubtitle();
 
-    if (isFocusWithin(brls::Application::getCurrentFocus(), this->grid)) {
-        if (auto* target = this->emptyView->focusTarget())
+    // Entering an empty folder removes every grid cell, so the old focus no
+    // longer sits inside the grid and the check below would skip the transfer.
+    // focusEmptyOnLoad remembers that the folder change came from the list.
+    bool fromList = this->focusEmptyOnLoad;
+    this->focusEmptyOnLoad = false;
+    if (fromList ||
+        isFocusWithin(brls::Application::getCurrentFocus(), this->grid)) {
+        brls::View* target = this->emptyView->focusTarget();
+        if (target) {
             brls::Application::giveFocus(target);
+            listLog(std::string("list: empty focus moved=") +
+                    (brls::Application::getCurrentFocus() == target ? "1"
+                                                                   : "0"));
+            // The layout pass that reveals the empty state runs after this
+            // callback; if it dropped the focus again, put it back once.
+            auto alive = this->alive;
+            brls::delay(120, [this, alive, target] {
+                if (!*alive) return;
+                if (brls::Application::getCurrentFocus() != target)
+                    brls::Application::giveFocus(target);
+            });
+        } else {
+            listLog("list: empty focus target missing");
+        }
     }
 }
 
 void FileListPage::showErrorState(const std::string& error) {
     listLog("list: error state: " + error);
+    this->focusEmptyOnLoad = false;
     this->grid->setVisibility(brls::Visibility::GONE);
     this->emptyView->setVisibility(brls::Visibility::VISIBLE);
     this->emptyView->setContent(
@@ -1720,6 +1774,9 @@ void FileListPage::applyFiles(const std::vector<DriveFile>& files, int total,
         return;
     }
 
+    // The folder has entries: the pending empty-state focus handoff is moot.
+    this->focusEmptyOnLoad = false;
+
     // Remember whether focus sat inside the empty state so it can be handed
     // back to the list once the cells exist.
     bool focusWasEmpty = isFocusWithin(brls::Application::getCurrentFocus(),
@@ -1779,6 +1836,7 @@ void FileListPage::enterFolder(const std::string& dirId,
         this->grid->setDefaultCellFocus(0);
         this->grid->setContentOffsetY(0, false);
     }
+    this->focusEmptyOnLoad = true;
     this->updateBreadcrumb();
     this->refresh();
 }
@@ -1798,6 +1856,7 @@ bool FileListPage::goUp() {
         this->grid->setDefaultCellFocus(0);
         this->grid->setContentOffsetY(0, false);
     }
+    this->focusEmptyOnLoad = true;
     this->updateBreadcrumb();
     this->refresh();
     return true;
@@ -2016,8 +2075,13 @@ void FileListPage::promptUpload() {
         return;
     }
     auto* picker = new LocalFilePickerPage(
-        [this](const std::string& path, const std::string& name) {
-            this->startUpload(path, name);
+        [this](const std::vector<std::string>& paths) {
+            for (const std::string& path : paths) {
+                size_t slash = path.find_last_of('/');
+                std::string name =
+                    slash == std::string::npos ? path : path.substr(slash + 1);
+                if (!name.empty()) this->startUpload(path, name);
+            }
         });
     brls::Application::pushActivity(picker);
 }

@@ -332,33 +332,60 @@ brls::View* LocalDirPage::createContentView() {
     title->setMarginBottom(12);
     root->addView(title);
 
-    // Current path card: small caption plus the path itself.
+    // Clickable crumbs take the place of the plain path line: any parent level
+    // can be reached in one press instead of walking back with B.
     brls::Box* pathCard = new brls::Box(brls::Axis::COLUMN);
-    pathCard->setPadding(12, 18, 12, 18);
+    pathCard->setPadding(10, 14, 10, 14);
     pathCard->setMarginBottom(14);
     pathCard->setCornerRadius(14);
     pathCard->setBackgroundColor(theme["cloud/surface"]);
 
-    brls::Label* caption = new brls::Label();
-    caption->setText("cloud/download/current_dir"_i18n);
-    caption->setFontSize(13);
-    caption->setTextColor(theme["cloud/text_secondary"]);
-    caption->setHeight(17);
-    pathCard->addView(caption);
-
-    this->pathLabel = new brls::Label();
-    this->pathLabel->setFontSize(16);
-    this->pathLabel->setTextColor(theme["cloud/text"]);
-    this->pathLabel->setMarginTop(4);
-    pathCard->addView(this->pathLabel);
+    this->crumbBox = new brls::Box(brls::Axis::ROW);
+    this->crumbBox->setAlignItems(brls::AlignItems::CENTER);
+    pathCard->addView(this->crumbBox);
     root->addView(pathCard);
 
     brls::ScrollingFrame* scroll = new brls::ScrollingFrame();
     scroll->setGrow(1);
+    this->scrollFrame = scroll;
     this->listBox = new brls::Box(brls::Axis::COLUMN);
     this->listBox->setGrow(1);
     scroll->setContentView(this->listBox);
     root->addView(scroll);
+
+    // Bottom bar keeps the chosen target and the confirm key visible at all
+    // times; the action used to live only in a hint row inside the list.
+    brls::Box* bar = new brls::Box(brls::Axis::ROW);
+    bar->setAlignItems(brls::AlignItems::CENTER);
+    bar->setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
+    bar->setPadding(10, 16, 10, 16);
+    bar->setMarginTop(10);
+    bar->setCornerRadius(12);
+    bar->setBackgroundColor(theme["cloud/surface"]);
+
+    this->targetLabel = new brls::Label();
+    this->targetLabel->setFontSize(15);
+    this->targetLabel->setTextColor(theme["cloud/text"]);
+    bar->addView(this->targetLabel);
+
+    brls::Label* hint = new brls::Label();
+    hint->setText("Y  " + "cloud/download/use_this"_i18n);
+    hint->setFontSize(14);
+    hint->setTextColor(theme["cloud/text_secondary"]);
+    bar->addView(hint);
+    root->addView(bar);
+
+    // B walks up one level first: leaving the page from a deep folder lost the
+    // user's place every time they misjudged the last step.
+    root->registerAction("cloud/download/up"_i18n, brls::BUTTON_B,
+                         [this](brls::View*) {
+                             if (isRoot(this->currentDirectory)) {
+                                 brls::Application::popActivity();
+                             } else {
+                                 this->load(parentOf(this->currentDirectory));
+                             }
+                             return true;
+                         });
 
     this->registerAction("cloud/download/use_this"_i18n, brls::BUTTON_Y,
                          [this](brls::View*) {
@@ -381,7 +408,11 @@ void LocalDirPage::load(const std::string& rawPath) {
     brls::Theme theme = brls::Application::getTheme();
     std::string path = normalize(rawPath);
     this->currentDirectory = path;
-    this->pathLabel->setText(path);
+    this->buildBreadcrumb();
+    if (this->targetLabel) {
+        this->targetLabel->setText("cloud/download/current_dir"_i18n + "  " +
+                                   path);
+    }
 
     this->listBox->clearViews();
 
@@ -441,7 +472,86 @@ void LocalDirPage::load(const std::string& rawPath) {
     this->listBox->addView(confirm);
     if (!firstRow) firstRow = confirm;
 
+    // Entering a shorter folder kept the previous scroll offset, so the list
+    // started mid-content until a stick press forced it back into range.
+    if (this->scrollFrame) {
+        this->scrollFrame->setContentOffsetY(0, false);
+        this->scrollFrame->invalidate();
+    }
     brls::Application::giveFocus(firstRow);
+}
+
+void LocalDirPage::buildBreadcrumb() {
+    if (!this->crumbBox) return;
+    brls::Theme theme = brls::Application::getTheme();
+    this->crumbBox->clearViews();
+
+    // "/switch/nxkit" -> [("/", "/"), ("switch", "/switch"), ...]
+    std::vector<std::pair<std::string, std::string>> crumbs;
+    crumbs.push_back({"/", "/"});
+    std::string accumulated;
+    const std::string& path = this->currentDirectory;
+    size_t pos = 0;
+    while (pos < path.size()) {
+        while (pos < path.size() && path[pos] == '/') pos++;
+        if (pos >= path.size()) break;
+        size_t end = path.find('/', pos);
+        std::string name = path.substr(
+            pos, end == std::string::npos ? std::string::npos : end - pos);
+        accumulated += "/" + name;
+        crumbs.push_back({name, accumulated});
+        pos = end == std::string::npos ? path.size() : end;
+    }
+
+    // A deep path would overflow the card, so only the tail is shown.
+    const size_t limit = 4;
+    size_t first = crumbs.size() > limit ? crumbs.size() - limit : 0;
+    if (first > 0) {
+        brls::Label* ellipsis = new brls::Label();
+        ellipsis->setText("…");
+        ellipsis->setFontSize(15);
+        ellipsis->setTextColor(theme["cloud/text_secondary"]);
+        ellipsis->setMarginRight(4);
+        this->crumbBox->addView(ellipsis);
+    }
+
+    for (size_t i = first; i < crumbs.size(); i++) {
+        const bool current = i + 1 == crumbs.size();
+        brls::Box* pill = new brls::Box(brls::Axis::ROW);
+        pill->setAlignItems(brls::AlignItems::CENTER);
+        pill->setPadding(3, 10, 3, 10);
+        pill->setMarginRight(2);
+        pill->setCornerRadius(12);
+        pill->setBackgroundColor(current ? theme["cloud/bg"]
+                                         : theme["cloud/surface"]);
+
+        brls::Label* label = new brls::Label();
+        label->setText(crumbs[i].first);
+        label->setFontSize(15);
+        label->setTextColor(current ? theme["brls/accent"]
+                                    : theme["cloud/text_secondary"]);
+        label->setFocusable(false);
+        pill->addView(label);
+
+        if (!current) {
+            pill->setFocusable(true);
+            const std::string target = crumbs[i].second;
+            pill->registerAction("cloud/download/enter"_i18n, brls::BUTTON_A,
+                                 [this, target](brls::View*) {
+                                     this->load(target);
+                                     return true;
+                                 });
+            brls::Label* separator = new brls::Label();
+            separator->setText("›");
+            separator->setFontSize(15);
+            separator->setTextColor(theme["cloud/text_secondary"]);
+            separator->setMarginRight(2);
+            this->crumbBox->addView(pill);
+            this->crumbBox->addView(separator);
+        } else {
+            this->crumbBox->addView(pill);
+        }
+    }
 }
 
 void LocalDirPage::promptNewDir() {

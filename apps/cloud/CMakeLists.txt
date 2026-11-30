@@ -146,7 +146,9 @@ nxkit_add_app(cloud
         source/util/crypto.cpp
         source/util/error_log.cpp
         source/util/file_upload.cpp
+        source/util/hls_relay.cpp
         source/util/http_headers.cpp
+        source/util/range_relay.cpp
         source/util/text_encoding.cpp
         source/util/gbk_table.cpp
         source/util/zip_extract.cpp

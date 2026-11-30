@@ -7,13 +7,16 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
+#include <thread>
 #include <sys/types.h>
 
 #include <borealis/core/thread.hpp>
 
 #include "cloud/util/crypto.hpp"
 #include "cloud/util/file_upload.hpp"
+#include "cloud/util/hls_relay.hpp"
 #include "cpr/async.h"
 #include "cpr/util.h"
 #include "nxkit/auth_store.hpp"
@@ -36,9 +39,9 @@ const char* kPcsBase = "https://pcs.baidu.com";
 const char* kPanAppId = "250528";
 const char* kSignMagic = "ebrcUYixaZv2XGu7KIYKxUrqfnOfpDF";
 
-/// Upload diagnostics go to the same on-device log the QR view uses; without
-/// this a failed upload only showed a generic toast.
-void uploadLog(const std::string& line) {
+/// Provider diagnostics go to the same on-device log the QR view uses; without
+/// this a failed request only showed a generic toast.
+void driveLog(const std::string& line) {
 #ifdef __SWITCH__
     FILE* file = fopen("sdmc:/switch/nxkit/qr_debug.log", "a");
 #else
@@ -618,77 +621,359 @@ void BaiduDrive::requestDownloadUrl(
     if (bduss.empty() || uid.empty())
         return callback("", "", "baidu: not logged in");
 
-    std::string devUid = crypto::md5Hex(bduss) + "|0";
-    for (char& c : devUid)
-        if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+    // The locatedownload reply is signed for this account and a narrow time
+    // window; some CDN nodes reject exactly those links with 403 ("sign error"
+    // / "expire time out") even for requests made seconds after signing. The
+    // dlink handed to the web player by api/filemetas is served by
+    // d.pcs.baidu.com and is not bound to that account signature, so it is
+    // requested first and locatedownload stays as the fallback.
+    auto fallback = [this, path, bduss, uid, cookie, callback]() {
+        std::string devUid = crypto::md5Hex(bduss) + "|0";
+        for (char& c : devUid)
+            if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
 
-    std::string time = std::to_string(nowSeconds());
-    std::string rand = crypto::sha1Hex(crypto::sha1Hex(bduss) + uid +
-                                       kSignMagic + time + devUid);
+        std::string time = std::to_string(nowSeconds());
+        std::string rand = crypto::sha1Hex(crypto::sha1Hex(bduss) + uid +
+                                           kSignMagic + time + devUid);
 
-    nxkit::Query query = {
-        {"ant", "1"},
-        {"check_blue", "1"},
-        {"es", "1"},
-        {"esl", "1"},
-        {"app_id", kPanAppId},
-        {"method", "locatedownload"},
-        {"path", path},
-        {"ver", "4.0"},
-        {"clienttype", "17"},
-        {"channel", "0"},
-        {"apn_id", "1_0"},
-        {"freeisp", "0"},
-        {"queryfree", "0"},
-        {"use", "0"},
-        {"time", time},
-        {"rand", rand},
-        {"devuid", devUid},
-        {"cuid", devUid},
+        nxkit::Query query = {
+            {"ant", "1"},
+            {"check_blue", "1"},
+            {"es", "1"},
+            {"esl", "1"},
+            {"app_id", kPanAppId},
+            {"method", "locatedownload"},
+            {"path", path},
+            {"ver", "4.0"},
+            {"clienttype", "17"},
+            {"channel", "0"},
+            {"apn_id", "1_0"},
+            {"freeisp", "0"},
+            {"queryfree", "0"},
+            {"use", "0"},
+            {"time", time},
+            {"rand", rand},
+            {"devuid", devUid},
+            {"cuid", devUid},
+        };
+
+        // PCS requires the netdisk user agent; use a dedicated client so the
+        // web UA used by the list APIs is not used for the download request.
+        nxkit::HttpClient pcs;
+        pcs.setTimeout(20000);
+        pcs.setHeader("User-Agent", kPanUA);
+        pcs.setCookie(cookie);
+        pcs.postAsync(std::string(kPcsBase) + "/rest/2.0/pcs/file", query, {},
+                      [this, callback](const nxkit::HttpResult& result) {
+                          // Do not merge cookies here: PCS answers with its own
+                          // cookie scope, and writing it into the web jar
+                          // overwrote BDUSS, which made every later
+                          // pan.baidu.com call fail with 400 "未登录" (playing
+                          // a video broke the session).
+                          if (!result.ok) return callback("", "", result.error);
+                          json root =
+                              json::parse(result.body, nullptr, false);
+                          if (root.is_discarded())
+                              return callback("", "",
+                                              "baidu: bad download response");
+                          if (root.contains("errno") &&
+                              root.value("errno", 0) != 0) {
+                              std::string message =
+                                  root.value("errmsg", std::string());
+                              return callback(
+                                  "", "",
+                                  message.empty()
+                                      ? "baidu: download request failed"
+                                      : "baidu: " + message);
+                          }
+                          std::string url;
+                          if (root.contains("urls"))
+                              url = extractUrl(root["urls"]);
+                          if (url.empty() && root.contains("dlink"))
+                              url = extractUrl(root["dlink"]);
+                          if (url.empty() && root.contains("url"))
+                              url = extractUrl(root["url"]);
+                          if (url.empty())
+                              return callback("", "",
+                                              "baidu: empty download url");
+                          callback(url, this->downloadHeaders(), "");
+                      });
     };
 
-    // PCS requires the netdisk user agent; use a dedicated client so the web
-    // UA used by the list APIs is not used for the download request.
-    nxkit::HttpClient pcs;
-    pcs.setTimeout(20000);
-    pcs.setHeader("User-Agent", kPanUA);
-    pcs.setCookie(cookie);
-    pcs.postAsync(std::string(kPcsBase) + "/rest/2.0/pcs/file", query, {},
-                  [this, callback](const nxkit::HttpResult& result) {
-                      // Do not merge cookies here: PCS answers with its own
-                      // cookie scope, and writing it into the web jar overwrote
-                      // BDUSS, which made every later pan.baidu.com call fail
-                      // with 400 "未登录" (playing a video broke the session).
-                      if (!result.ok) return callback("", "", result.error);
-                      json root = json::parse(result.body, nullptr, false);
-                      if (root.is_discarded())
-                          return callback("", "", "baidu: bad download response");
-                      if (root.contains("errno") &&
-                          root.value("errno", 0) != 0) {
-                          std::string message =
-                              root.value("errmsg", std::string());
-                          return callback("", "",
-                                          message.empty()
-                                              ? "baidu: download request failed"
-                                              : "baidu: " + message);
-                      }
-                      std::string url;
-                      if (root.contains("urls")) url = extractUrl(root["urls"]);
-                      if (url.empty() && root.contains("dlink"))
-                          url = extractUrl(root["dlink"]);
-                      if (url.empty() && root.contains("url"))
-                          url = extractUrl(root["url"]);
-                      if (url.empty())
-                          return callback("", "", "baidu: empty download url");
-                      callback(url, this->downloadHeaders(), "");
-                  });
+    // Resolving fs_id and calling filemetas are blocking requests: run them
+    // off the UI thread, like rename() does.
+    cpr::async([this, path, callback, fallback] {
+        int64_t fsId = 0;
+        try {
+            fsId = this->lookupFsId(path);
+        } catch (...) {
+        }
+        // The cookie based web endpoint takes the id list as `fsids`; its
+        // sibling `targets` belongs to the OAuth variant and answers errno=2
+        // here, which sent playback back to the locatedownload link the CDN
+        // rejects with 403 (31362 sign error).
+        std::string idList = "[" + std::to_string(fsId) + "]";
+        nxkit::HttpClient pan;
+        {
+            std::lock_guard<std::mutex> lock(cookieMutex);
+            pan = withPanUA(http);
+        }
+        nxkit::HttpResult result = pan.get(
+            std::string(kPanBase) + "/api/filemetas",
+            panQuery({{"fsids", idList},
+                      {"dlink", "1"},
+                      {"web", "5"},
+                      {"app_id", kPanAppId},
+                      {"channel", "chunlei"},
+                      {"clienttype", "0"}}));
+        if (result.ok) {
+            json root = json::parse(result.body, nullptr, false);
+            const int errnoValue =
+                root.is_discarded() ? -1 : root.value("errno", -1);
+            std::string url;
+            if (errnoValue == 0 && root.contains("info") &&
+                root["info"].is_array() && !root["info"].empty())
+                url = root["info"][0].value("dlink", std::string());
+            driveLog("baidu: filemetas fsId=" + std::to_string(fsId) +
+                     " errno=" + std::to_string(errnoValue) +
+                     " dlinkLen=" + std::to_string(url.size()) +
+                     (url.empty() ? " body=" + snippet(result.body) : ""));
+            if (!url.empty()) {
+                callback(url, this->downloadHeaders(), "");
+                return;
+            }
+        } else {
+            driveLog("baidu: filemetas http error " + result.error);
+        }
+        fallback();
+    });
 }
 
+namespace {
+
+struct HlsQuality {
+    const char* type;
+    const char* resolution;
+    int width;
+    int height;
+};
+
+/// The web player's own quality names. M3U8_AUTO_1080 answers errno=2 without
+/// a VIP account, so only the two renditions that always exist are offered.
+const HlsQuality kHlsQualities[] = {
+    {"M3U8_AUTO_720", "high", 1280, 720},
+    {"M3U8_AUTO_360", "normal", 640, 360},
+};
+
+/// How long a cached adToken is reused before asking for a fresh one.
+constexpr int64_t kAdTokenLifetime = 1800;
+
+/// A segment URL carries its own signed byte range, and `len` repeats how many
+/// bytes it returns; the relay needs that length to place it in the stream.
+uint64_t urlLengthParam(const std::string& url) {
+    size_t pos = url.find("len=");
+    if (pos == std::string::npos) return 0;
+    pos += 4;
+    size_t end = pos;
+    while (end < url.size() && url[end] >= '0' && url[end] <= '9') end++;
+    if (end == pos) return 0;
+    return (uint64_t)strtoull(url.substr(pos, end - pos).c_str(), nullptr, 10);
+}
+
+}  // namespace
+
 void BaiduDrive::videoStreams(
-    const std::string&,
+    const std::string& path,
     std::function<void(const std::vector<VideoStream>&, const std::string&,
                        const std::string&)> callback) {
-    callback({}, "", "baidu: no transcoded streams");
+    std::string cookie;
+    {
+        std::lock_guard<std::mutex> lock(cookieMutex);
+        cookie = http.cookie();
+    }
+    if (cookie.empty()) return callback({}, "", "baidu: not logged in");
+
+    this->ensureBdstoken(
+        [this, path, cookie, callback](const std::string& token) {
+            if (token.empty())
+                return callback({}, "", "baidu: no bdstoken");
+            // The playlist request and the ad wait are blocking, so the whole
+            // sequence runs on a pool thread like requestDownloadUrl().
+            cpr::async([this, path, cookie, token, callback] {
+                nxkit::HttpClient pan;
+                pan.setTimeout(20000);
+                // The browser identity this app uses for the list APIs answers
+                // errno -6 here; only the netdisk client is accepted.
+                pan.setHeader("User-Agent", kPanUA);
+                pan.setCookie(cookie);
+
+                // 1 = playlist returned, 0 = ad token required, -1 = failed.
+                auto fetch = [&pan, &path, &token](
+                                 const std::string& type,
+                                 const std::string& ad,
+                                 std::string* adToken, int* adSeconds,
+                                 std::string* playlist, std::string* error) {
+                    nxkit::Query query = {{"app_id", kPanAppId},
+                                          {"clienttype", "0"},
+                                          {"channel", "chunlei"},
+                                          {"web", "1"},
+                                          {"isplayer", "1"},
+                                          {"check_blue", "1"},
+                                          {"path", path},
+                                          {"vip", "0"},
+                                          {"bdstoken", token},
+                                          {"type", type}};
+                    if (!ad.empty()) query.emplace_back("adToken", ad);
+                    nxkit::HttpResult result = pan.get(
+                        std::string(kPanBase) + "/api/streaming", query, 20000);
+                    if (!result.ok) {
+                        *error = result.error;
+                        return -1;
+                    }
+                    if (result.body.rfind("#EXTM3U", 0) == 0) {
+                        *playlist = std::move(result.body);
+                        return 1;
+                    }
+                    json root = json::parse(result.body, nullptr, false);
+                    if (root.is_discarded()) {
+                        *error = "baidu: bad streaming response";
+                        return -1;
+                    }
+                    const int code = root.value("errno", -1);
+                    if (code == 133 && root.contains("adToken")) {
+                        *adToken = root.value("adToken", std::string());
+                        *adSeconds = root.value("adTime", 8);
+                        return 0;
+                    }
+                    *error = "baidu: streaming errno=" + std::to_string(code);
+                    return -1;
+                };
+
+                const std::string headers = this->downloadHeaders();
+                std::vector<VideoStream> streams;
+                std::string error;
+                std::string adToken;
+                {
+                    std::lock_guard<std::mutex> lock(cookieMutex);
+                    if (!this->adToken.empty() &&
+                        nowSeconds() - this->adTokenAt < kAdTokenLifetime)
+                        adToken = this->adToken;
+                }
+                int adSeconds = 8;
+                bool adPaid = false;
+
+                for (const HlsQuality& quality : kHlsQualities) {
+                    std::string playlist;
+                    int state = fetch(quality.type, adToken, &adToken,
+                                      &adSeconds, &playlist, &error);
+                    if (state == 0) {
+                        // The 8 second "ad" is counted by the client only: the
+                        // server hands out the playlist as soon as the token is
+                        // presented, and one token works for every quality. So
+                        // retry at once and keep the token for the next
+                        // playback instead of making the user wait.
+                        {
+                            std::lock_guard<std::mutex> lock(cookieMutex);
+                            this->adToken = adToken;
+                            this->adTokenAt = nowSeconds();
+                        }
+                        state = fetch(quality.type, adToken, &adToken,
+                                      &adSeconds, &playlist, &error);
+                        if (state == 0 && !adPaid) {
+                            // Fallback for the day the countdown is enforced:
+                            // pay it once, then try again.
+                            driveLog("baidu: streaming ad wait " +
+                                     std::to_string(adSeconds) + "s");
+                            std::this_thread::sleep_for(
+                                std::chrono::seconds(adSeconds + 1));
+                            adPaid = true;
+                            state = fetch(quality.type, adToken, &adToken,
+                                          &adSeconds, &playlist, &error);
+                        }
+                    }
+                    if (state != 1) {
+                        driveLog(std::string("baidu: streaming ") +
+                                 quality.type + " failed " + error);
+                        continue;
+                    }
+
+                    std::vector<HlsPart> parts;
+                    double totalDuration = 0;
+                    double segmentSeconds = 0;
+                    size_t pos = 0;
+                    while (pos < playlist.size()) {
+                        size_t eol = playlist.find('\n', pos);
+                        std::string line = playlist.substr(
+                            pos, eol == std::string::npos ? std::string::npos
+                                                          : eol - pos);
+                        if (!line.empty() && line.back() == '\r')
+                            line.pop_back();
+                        if (line.rfind("#EXTINF:", 0) == 0) {
+                            segmentSeconds = strtod(line.c_str() + 8, nullptr);
+                            totalDuration += segmentSeconds;
+                        } else if (line.rfind("http", 0) == 0) {
+                            // Despite the .ts name every Baidu segment is a
+                            // complete little MP4 (ftyp+moov+mdat), so each one
+                            // is its own part of the timeline.
+                            const uint64_t length = urlLengthParam(line);
+                            if (length > 0) {
+                                HlsSegment segment;
+                                segment.url = line;
+                                segment.length = length;
+                                HlsPart part;
+                                part.duration = segmentSeconds;
+                                part.segments.push_back(std::move(segment));
+                                parts.push_back(std::move(part));
+                            }
+                        }
+                        if (eol == std::string::npos) break;
+                        pos = eol + 1;
+                    }
+                    if (parts.empty()) {
+                        error = "baidu: empty playlist";
+                        driveLog(std::string("baidu: streaming ") +
+                                 quality.type + " empty playlist");
+                        continue;
+                    }
+                    // ffmpeg on this platform has no HLS demuxer, so each part
+                    // is served over localhost as a seekable MP4 and chained
+                    // with an EDL timeline.
+                    const std::string local =
+                        HlsRelay::instance().serve(parts, headers);
+                    if (local.empty()) {
+                        error = "baidu: hls relay failed";
+                        driveLog(std::string("baidu: streaming ") +
+                                 quality.type + " relay failed");
+                        continue;
+                    }
+                    uint64_t total = 0;
+                    for (const HlsPart& part : parts)
+                        for (const HlsSegment& segment : part.segments)
+                            total += segment.length;
+
+                    VideoStream stream;
+                    stream.resolution = quality.resolution;
+                    stream.url = local;
+                    stream.width = quality.width;
+                    stream.height = quality.height;
+                    stream.duration = (int64_t)totalDuration;
+                    stream.bitrate = totalDuration > 0
+                                         ? (int64_t)(total * 8 / totalDuration)
+                                         : 0;
+                    streams.push_back(stream);
+                    driveLog(std::string("baidu: streaming ") + quality.type +
+                             " parts=" + std::to_string(parts.size()) + " MiB=" +
+                             std::to_string(total / (1024 * 1024)) + " " +
+                             local.substr(0, 120));
+                }
+
+                if (streams.empty())
+                    return callback(
+                        {}, "",
+                        error.empty() ? "baidu: no transcoded streams" : error);
+                callback(streams, streams.front().resolution, "");
+            });
+        });
 }
 
 // -----------------------------------------------------------------------------
@@ -887,18 +1172,18 @@ void BaiduDrive::uploadFile(const std::string& parentId, const std::string& name
                  {"autoinit", "1"},
                  {"block_list", blockList.dump()}});
             if (!pre.ok) {
-                uploadLog("baidu: precreate http error " + pre.error);
+                driveLog("baidu: precreate http error " + pre.error);
                 return callback("cloud/upload/failed");
             }
             json preRoot = json::parse(pre.body, nullptr, false);
             const int preErrno =
                 preRoot.is_discarded() ? -1 : preRoot.value("errno", -1);
-            uploadLog("baidu: precreate status=" + std::to_string(pre.status) +
+            driveLog("baidu: precreate status=" + std::to_string(pre.status) +
                       " errno=" + std::to_string(preErrno) + " body=" +
                       snippet(pre.body));
             if (preRoot.is_discarded()) return callback("cloud/upload/failed");
             if (preErrno != 0) {
-                uploadLog("baidu: precreate refused errno=" +
+                driveLog("baidu: precreate refused errno=" +
                           std::to_string(preErrno));
                 return callback("cloud/upload/failed");
             }
@@ -952,7 +1237,7 @@ void BaiduDrive::uploadFile(const std::string& parentId, const std::string& name
                         uploadBase + "&partseq=" + std::to_string(index),
                         headerBlock, "file", "blob", block.data(), block.size(),
                         &response)) {
-                    uploadLog("baidu: part " + std::to_string(index) +
+                    driveLog("baidu: part " + std::to_string(index) +
                               " failed status=" +
                               std::to_string(response.status) + " body=" +
                               snippet(response.body));
@@ -965,7 +1250,7 @@ void BaiduDrive::uploadFile(const std::string& parentId, const std::string& name
                 bool partOk = !partRoot.is_discarded() &&
                               partRoot.value("errno", 0) == 0 &&
                               partRoot.contains("md5");
-                uploadLog("baidu: part " + std::to_string(index) +
+                driveLog("baidu: part " + std::to_string(index) +
                           " status=" + std::to_string(response.status) +
                           " body=" + snippet(response.body));
                 if (!partOk) return callback("cloud/upload/failed");
@@ -988,11 +1273,11 @@ void BaiduDrive::uploadFile(const std::string& parentId, const std::string& name
                  {"block_list", blockList.dump()},
                  {"uploadid", uploadId}});
             if (!create.ok) {
-                uploadLog("baidu: create http error " + create.error);
+                driveLog("baidu: create http error " + create.error);
                 return callback("cloud/upload/failed");
             }
             json createRoot = json::parse(create.body, nullptr, false);
-            uploadLog("baidu: create status=" + std::to_string(create.status) +
+            driveLog("baidu: create status=" + std::to_string(create.status) +
                       " body=" + snippet(create.body));
             if (createRoot.is_discarded() ||
                 createRoot.value("errno", -1) != 0)

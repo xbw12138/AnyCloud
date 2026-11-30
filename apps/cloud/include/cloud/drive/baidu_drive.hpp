@@ -87,6 +87,11 @@ private:
     nxkit::HttpClient http;
     mutable std::mutex cookieMutex;
     mutable std::string bdstoken;
+    /// Free accounts get errno 133 plus this token from /api/streaming before
+    /// the playlist is handed out. It is account wide and outlives a single
+    /// request, so keeping it avoids the handshake on the next playback.
+    mutable std::string adToken;
+    mutable int64_t adTokenAt = 0;
     mutable std::unordered_map<std::string, int64_t> fsIds;
 };
 
