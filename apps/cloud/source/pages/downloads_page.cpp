@@ -615,9 +615,11 @@ void DownloadPage::refresh() {
     this->updateSummary();
     this->applyTabRoutes();
 
-    // Never leave the tab without a focus target: navigation would die.
-    if (!this->rows.empty() &&
-        this->getVisibility() == brls::Visibility::VISIBLE &&
+    // Never leave the tab without a focus target: navigation would die. Only
+    // while this page is the top activity though — a task finishing (or a new
+    // upload queued from another page) rebuilds the rows even when this page is
+    // buried, and grabbing the focus then left the visible page with no cursor.
+    if (!this->rows.empty() && this->isTopActivity() &&
         brls::Application::getCurrentFocus() == nullptr)
         brls::Application::giveFocus(this->rows.front().card);
 }
@@ -710,6 +712,14 @@ void DownloadPage::buildEmptyState() {
     this->listBox->addView(empty);
 }
 
+bool DownloadPage::isTopActivity() const {
+    std::vector<brls::Activity*> activities =
+        brls::Application::getActivitiesStack();
+    if (activities.empty()) return false;
+    return const_cast<DownloadPage*>(this)->getParentActivity() ==
+           activities.back();
+}
+
 void DownloadPage::rebuild() {
     // Keep the highlight on the same task after a rebuild.
     uint64_t focusedId = 0;
@@ -757,6 +767,8 @@ void DownloadPage::rebuild() {
         for (const DownloadTask* task : finished)
             this->listBox->addView(this->buildFinishedRow(*task, now));
     }
+
+    if (!this->isTopActivity()) return;
 
     Row* focusedRow = nullptr;
     for (Row& row : this->rows)

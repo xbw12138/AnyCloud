@@ -253,6 +253,10 @@ int SmbSession::readAt(smb2fh* file, uint64_t offset, void* buffer, size_t len,
     return count;
 }
 
+size_t SmbSession::maxReadSize() const {
+    return ctx ? (size_t)smb2_get_max_read_size(ctx) : 0;
+}
+
 void SmbSession::closeFile(smb2fh* file) {
     if (!ctx || !file) return;
     smb2_close(ctx, file);

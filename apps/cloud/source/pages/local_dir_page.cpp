@@ -19,6 +19,19 @@ namespace {
 
 constexpr int kMaxEntries = 400;
 
+/// Page construction diagnostics; the directory picker is opened from three
+/// different flows and a crash here would otherwise leave no trace.
+void dirLog(const std::string& line) {
+#ifdef __SWITCH__
+    FILE* file = fopen("sdmc:/switch/nxkit/qr_debug.log", "a");
+#else
+    FILE* file = fopen("/tmp/qr_debug.log", "a");
+#endif
+    if (!file) return;
+    fprintf(file, "dir: %s\n", line.c_str());
+    fclose(file);
+}
+
 std::string defaultRoot() {
 #ifdef __SWITCH__
     return "sdmc:/";
@@ -257,7 +270,7 @@ private:
 /// Pinned confirmation row at the bottom of the picker.
 class ConfirmRow : public brls::Box {
 public:
-    explicit ConfirmRow(std::function<void()> callback)
+    ConfirmRow(std::string labelKey, std::function<void()> callback)
         : callback(std::move(callback)) {
         brls::Theme theme = brls::Application::getTheme();
 
@@ -272,7 +285,7 @@ public:
         this->setFocusable(true);
 
         brls::Label* title = new brls::Label();
-        title->setText("cloud/download/use_this"_i18n);
+        title->setText(brls::getStr(labelKey));
         title->setFontSize(18);
         title->setTextColor(theme["cloud/text"]);
         title->setHeight(24);
@@ -286,7 +299,7 @@ public:
         hint->setHeight(18);
         this->addView(hint);
 
-        this->registerAction("cloud/download/use_this"_i18n, brls::BUTTON_A,
+        this->registerAction(brls::getStr(labelKey), brls::BUTTON_A,
                              [this](brls::View*) {
                                  if (this->callback) this->callback();
                                  return true;
@@ -318,6 +331,7 @@ private:
 }  // namespace
 
 brls::View* LocalDirPage::createContentView() {
+    dirLog("create start=" + this->startDirectory);
     brls::Theme theme = brls::Application::getTheme();
 
     brls::Box* root = new brls::Box(brls::Axis::COLUMN);
@@ -326,7 +340,7 @@ brls::View* LocalDirPage::createContentView() {
     root->setBackgroundColor(theme["cloud/bg"]);
 
     brls::Label* title = new brls::Label();
-    title->setText("cloud/download/choose_dir"_i18n);
+    title->setText(brls::getStr(this->titleKey));
     title->setFontSize(26);
     title->setTextColor(theme["cloud/text"]);
     title->setMarginBottom(12);
@@ -369,7 +383,7 @@ brls::View* LocalDirPage::createContentView() {
     bar->addView(this->targetLabel);
 
     brls::Label* hint = new brls::Label();
-    hint->setText("Y  " + "cloud/download/use_this"_i18n);
+    hint->setText("Y  " + brls::getStr(this->confirmKey));
     hint->setFontSize(14);
     hint->setTextColor(theme["cloud/text_secondary"]);
     bar->addView(hint);
@@ -387,24 +401,32 @@ brls::View* LocalDirPage::createContentView() {
                              return true;
                          });
 
-    this->registerAction("cloud/download/use_this"_i18n, brls::BUTTON_Y,
+    // Registered on the root view: the activity's content view is only set
+    // after createContentView() returns, so this->registerAction() would hit a
+    // null content view and crash right when the page opens.
+    root->registerAction(brls::getStr(this->confirmKey), brls::BUTTON_Y,
                          [this](brls::View*) {
                              this->confirm();
                              return true;
                          });
-    this->registerAction("cloud/download/new_dir"_i18n, brls::BUTTON_X,
+    root->registerAction("cloud/download/new_dir"_i18n, brls::BUTTON_X,
                          [this](brls::View*) {
                              this->promptNewDir();
                              return true;
                          });
 
+    dirLog("actions ready");
     std::string start = normalize(this->startDirectory);
     if (!isDirectory(start)) start = defaultRoot();
-    this->load(start);
+    dirLog("load " + start);
+    this->load(start, false);
+    dirLog("load done");
+    dirLog("create done");
     return root;
 }
 
-void LocalDirPage::load(const std::string& rawPath) {
+void LocalDirPage::load(const std::string& rawPath, bool focusFirst) {
+    dirLog("load begin " + rawPath);
     brls::Theme theme = brls::Application::getTheme();
     std::string path = normalize(rawPath);
     this->currentDirectory = path;
@@ -414,7 +436,16 @@ void LocalDirPage::load(const std::string& rawPath) {
                                    path);
     }
 
+    // The rows below are about to be freed. Hand the focus back first: a box
+    // that keeps a pointer to a deleted child (last focused view) crashes as
+    // soon as the next frame asks it for the focus chain.
+    brls::View* focused = brls::Application::getCurrentFocus();
+    if (focused && focused->getParent() == this->listBox) {
+        this->listBox->setLastFocusedView(nullptr);
+        brls::Application::giveFocus(this->scrollFrame);
+    }
     this->listBox->clearViews();
+    dirLog("cleared");
 
     // Always offer "new folder" at the top so the action is discoverable
     // without knowing the X shortcut.
@@ -467,18 +498,18 @@ void LocalDirPage::load(const std::string& rawPath) {
         this->listBox->addView(empty);
     }
 
-    ConfirmRow* confirm = new ConfirmRow([this] { this->confirm(); });
+    ConfirmRow* confirm = new ConfirmRow(this->confirmKey, [this] {
+        this->confirm();
+    });
     confirm->setMarginTop(10);
     this->listBox->addView(confirm);
     if (!firstRow) firstRow = confirm;
 
-    // Entering a shorter folder kept the previous scroll offset, so the list
-    // started mid-content until a stick press forced it back into range.
-    if (this->scrollFrame) {
-        this->scrollFrame->setContentOffsetY(0, false);
-        this->scrollFrame->invalidate();
+    dirLog("list built first=" + std::string(firstRow ? "row" : "null"));
+    if (focusFirst && firstRow) {
+        brls::Application::giveFocus(firstRow);
+        dirLog("focused");
     }
-    brls::Application::giveFocus(firstRow);
 }
 
 void LocalDirPage::buildBreadcrumb() {

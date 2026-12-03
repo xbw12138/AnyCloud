@@ -177,7 +177,8 @@ private:
 class EntryRow : public brls::Box {
 public:
     EntryRow(const std::string& title, const std::string& detail,
-             bool directory, bool selected, std::function<void()> callback)
+             bool directory, bool selected, bool showMark,
+             std::function<void()> callback)
         : callback(std::move(callback)) {
         brls::Theme theme = brls::Application::getTheme();
 
@@ -221,9 +222,13 @@ public:
         }
         this->addView(text);
 
-        this->mark = new SelectionMark(directory);
-        this->mark->setDimensions(22, 24);
-        this->addView(this->mark);
+        // Single-selection mode has nothing to tick, so the trailing mark is
+        // skipped entirely instead of drawing an always-empty checkbox.
+        if (showMark) {
+            this->mark = new SelectionMark(directory);
+            this->mark->setDimensions(22, 24);
+            this->addView(this->mark);
+        }
         this->isDirectory = directory;
         this->setSelected(selected);
 
@@ -276,19 +281,22 @@ brls::View* LocalFilePickerPage::createContentView() {
     root->setBackgroundColor(theme["cloud/bg"]);
 
     brls::Label* title = new brls::Label();
-    title->setText("cloud/upload/choose_file"_i18n);
+    title->setText(brls::getStr(this->titleKey));
     title->setFontSize(26);
     title->setTextColor(theme["cloud/text"]);
     title->setMarginBottom(12);
     root->addView(title);
     this->titleLabel = title;
 
-    // X confirms the selection; A toggles a file and enters a folder.
-    root->registerAction("cloud/upload/upload_selected"_i18n, brls::BUTTON_X,
-                         [this](brls::View*) {
-                             this->confirmSelection();
-                             return true;
-                         });
+    // X confirms the selection; A toggles a file and enters a folder. In
+    // single mode a file tap already confirms, so X has nothing to do.
+    if (!this->single) {
+        root->registerAction(brls::getStr(this->confirmKey), brls::BUTTON_X,
+                             [this](brls::View*) {
+                                 this->confirmSelection();
+                                 return true;
+                             });
+    }
 
     brls::Box* pathCard = new brls::Box(brls::Axis::COLUMN);
     pathCard->setPadding(10, 14, 10, 14);
@@ -310,26 +318,29 @@ brls::View* LocalFilePickerPage::createContentView() {
     root->addView(scroll);
 
     // Bottom bar: the selection summary and the confirm hint are always
-    // visible instead of hiding inside the title or a memorised button.
-    brls::Box* bar = new brls::Box(brls::Axis::ROW);
-    bar->setAlignItems(brls::AlignItems::CENTER);
-    bar->setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
-    bar->setPadding(10, 16, 10, 16);
-    bar->setMarginTop(10);
-    bar->setCornerRadius(12);
-    bar->setBackgroundColor(theme["cloud/surface"]);
+    // visible instead of hiding inside the title or a memorised button. Single
+    // mode has no running selection, so the bar is skipped.
+    if (!this->single) {
+        brls::Box* bar = new brls::Box(brls::Axis::ROW);
+        bar->setAlignItems(brls::AlignItems::CENTER);
+        bar->setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
+        bar->setPadding(10, 16, 10, 16);
+        bar->setMarginTop(10);
+        bar->setCornerRadius(12);
+        bar->setBackgroundColor(theme["cloud/surface"]);
 
-    this->summaryLabel = new brls::Label();
-    this->summaryLabel->setFontSize(15);
-    this->summaryLabel->setTextColor(theme["cloud/text"]);
-    bar->addView(this->summaryLabel);
+        this->summaryLabel = new brls::Label();
+        this->summaryLabel->setFontSize(15);
+        this->summaryLabel->setTextColor(theme["cloud/text"]);
+        bar->addView(this->summaryLabel);
 
-    brls::Label* hint = new brls::Label();
-    hint->setText("X  " + "cloud/upload/upload_selected"_i18n);
-    hint->setFontSize(14);
-    hint->setTextColor(theme["cloud/text_secondary"]);
-    bar->addView(hint);
-    root->addView(bar);
+        brls::Label* hint = new brls::Label();
+        hint->setText("X  " + brls::getStr(this->confirmKey));
+        hint->setFontSize(14);
+        hint->setTextColor(theme["cloud/text_secondary"]);
+        bar->addView(hint);
+        root->addView(bar);
+    }
 
     // Register on the root view: Activity::registerAction is a no-op while the
     // content view is still being built, which left B doing nothing here.
@@ -356,12 +367,20 @@ void LocalFilePickerPage::load(const std::string& rawPath) {
     std::string path = normalize(rawPath);
     this->currentDirectory = path;
     this->buildBreadcrumb();
+
+    // The rows below are about to be freed; hand the focus back first, the
+    // same guard the folder picker needed after navigating up a level.
+    brls::View* focused = brls::Application::getCurrentFocus();
+    if (focused && focused->getParent() == this->listBox) {
+        this->listBox->setLastFocusedView(nullptr);
+        brls::Application::giveFocus(this->scrollFrame);
+    }
     this->listBox->clearViews();
 
     brls::View* firstRow = nullptr;
     if (!isRoot(path)) {
         std::string parent = parentOf(path);
-        EntryRow* up = new EntryRow("..", std::string(), true, false,
+        EntryRow* up = new EntryRow("..", std::string(), true, false, true,
                                     [this, parent] { this->load(parent); });
         this->listBox->addView(up);
         firstRow = up;
@@ -406,7 +425,7 @@ void LocalFilePickerPage::load(const std::string& rawPath) {
         if (visited++ >= (size_t)kMaxEntries) break;
         std::string full = joinPath(path, name);
         EntryRow* row = new EntryRow(
-            name, std::string(), true, false,
+            name, std::string(), true, false, true,
             [this, full] { this->load(full); });
         this->listBox->addView(row);
         if (!firstRow) firstRow = row;
@@ -420,7 +439,16 @@ void LocalFilePickerPage::load(const std::string& rawPath) {
         auto holder = std::make_shared<EntryRow*>(nullptr);
         EntryRow* row = new EntryRow(
             entry.first, formatSize(entry.second), false, selected,
-            [this, full, holder] {
+            !this->single, [this, full, holder] {
+                if (this->single) {
+                    // Copy before popping: the page and its callback die with
+                    // the activity.
+                    PickCallback callback = this->onPick;
+                    std::vector<std::string> paths{full};
+                    brls::Application::popActivity();
+                    if (callback) callback(paths);
+                    return;
+                }
                 bool on = this->toggleSelected(full);
                 if (*holder) (*holder)->setSelected(on);
                 this->updateTitle();

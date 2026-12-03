@@ -37,6 +37,53 @@ if(ZLIB_LIBRARY AND ZLIB_INCLUDE_DIR)
     list(APPEND CLOUD_INCLUDES ${ZLIB_INCLUDE_DIR})
 endif()
 
+# Unpacking local archives goes through libarchive so zip, 7z, rar / rar5,
+# tar, gz, bz2, xz and zst all share one path. Its codecs are static archives
+# themselves and have to stay behind it on the command line.
+find_library(ARCHIVE_LIBRARY archive)
+find_path(ARCHIVE_INCLUDE_DIR archive.h)
+if(PLATFORM_SWITCH)
+    if(EXISTS ${DEVKITPRO}/portlibs/switch/lib/libarchive.a)
+        set(ARCHIVE_LIBRARY ${DEVKITPRO}/portlibs/switch/lib/libarchive.a)
+    endif()
+    if(EXISTS ${DEVKITPRO}/portlibs/switch/include/archive.h)
+        set(ARCHIVE_INCLUDE_DIR ${DEVKITPRO}/portlibs/switch/include)
+    endif()
+endif()
+if(ARCHIVE_LIBRARY AND ARCHIVE_INCLUDE_DIR)
+    list(APPEND CLOUD_LIBS ${ARCHIVE_LIBRARY})
+    foreach(archive_codec lzma bz2 zstd lz4 z)
+        find_library(ARCHIVE_CODEC_${archive_codec} ${archive_codec})
+        if(PLATFORM_SWITCH AND
+           EXISTS ${DEVKITPRO}/portlibs/switch/lib/lib${archive_codec}.a)
+            set(ARCHIVE_CODEC_${archive_codec}
+                ${DEVKITPRO}/portlibs/switch/lib/lib${archive_codec}.a)
+        endif()
+        if(ARCHIVE_CODEC_${archive_codec})
+            list(APPEND CLOUD_LIBS ${ARCHIVE_CODEC_${archive_codec}})
+        endif()
+    endforeach()
+    list(APPEND CLOUD_INCLUDES ${ARCHIVE_INCLUDE_DIR})
+    set(CLOUD_HAS_ARCHIVE ON)
+endif()
+
+# Screenshot thumbnails are re-encoded with libjpeg; without it the gallery
+# still lists screenshots but shows no previews.
+find_library(JPEG_LIBRARY jpeg)
+find_path(JPEG_INCLUDE_DIR jpeglib.h)
+if(PLATFORM_SWITCH)
+    if(EXISTS ${DEVKITPRO}/portlibs/switch/lib/libjpeg.a)
+        set(JPEG_LIBRARY ${DEVKITPRO}/portlibs/switch/lib/libjpeg.a)
+    endif()
+    if(EXISTS ${DEVKITPRO}/portlibs/switch/include/jpeglib.h)
+        set(JPEG_INCLUDE_DIR ${DEVKITPRO}/portlibs/switch/include)
+    endif()
+endif()
+if(JPEG_LIBRARY AND JPEG_INCLUDE_DIR)
+    list(APPEND CLOUD_LIBS ${JPEG_LIBRARY})
+    set(CLOUD_HAS_JPEG ON)
+endif()
+
 # PDF rendering uses MuPDF when a port is available; without it the download
 # page simply reports that PDF viewing is unsupported.
 set(CLOUD_PDF_SOURCES "")
@@ -126,6 +173,8 @@ nxkit_add_app(cloud
         source/pages/downloads_page.cpp
         source/pages/local_dir_page.cpp
         source/pages/local_file_picker.cpp
+        source/pages/sd_file_page.cpp
+        source/pages/screenshot_page.cpp
         source/pages/profile_page.cpp
         source/pages/settings_page.cpp
         source/pages/error_log_page.cpp
@@ -142,6 +191,7 @@ nxkit_add_app(cloud
         source/util/audio_name.cpp
         source/util/announcement.cpp
         source/util/analytics.cpp
+        source/util/archive_extract.cpp
         source/util/book_text.cpp
         source/util/crypto.cpp
         source/util/error_log.cpp
@@ -164,6 +214,15 @@ endif()
 
 if(ZLIB_LIBRARY AND ZLIB_INCLUDE_DIR)
     target_include_directories(cloud PRIVATE ${ZLIB_INCLUDE_DIR})
+endif()
+
+if(CLOUD_HAS_ARCHIVE)
+    target_include_directories(cloud PRIVATE ${ARCHIVE_INCLUDE_DIR})
+endif()
+
+if(CLOUD_HAS_JPEG)
+    target_include_directories(cloud PRIVATE ${JPEG_INCLUDE_DIR})
+    target_compile_definitions(cloud PRIVATE CLOUD_HAS_JPEG)
 endif()
 
 if(CLOUD_HAS_MUPDF)

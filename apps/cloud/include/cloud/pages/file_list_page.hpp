@@ -117,6 +117,10 @@ private:
     std::shared_ptr<DriveProvider> provider;
     Mode mode = Mode::Browse;
     std::function<void(const std::string&, const std::string&)> pickCallback;
+    /// popActivity() only removes the activity once its hide animation ends, so
+    /// a second trigger (held Y, the empty-state button plus Y) would pop the
+    /// page underneath instead. The picker therefore only ever pops once.
+    bool picked = false;
 
     /// Path from the root: (dirId, dirName). Root is ("0", "").
     std::vector<std::pair<std::string, std::string>> pathStack;

@@ -8,25 +8,33 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
 #include "cloud/pages/error_log_page.hpp"
 #include "cloud/pages/http_log_page.hpp"
-#include "cloud/pages/info_page.hpp"
+#include "cloud/pages/local_dir_page.hpp"
+#include "cloud/pages/local_file_picker.hpp"
+#include "cloud/pages/sd_file_page.hpp"
+#include "cloud/pages/screenshot_page.hpp"
+#include "cloud/ui/popup.hpp"
 #include "cloud/update_check.hpp"
+#include "cloud/util/archive_extract.hpp"
+#include "cpr/async.h"
 #include "nxkit/config.hpp"
 #include "nxkit/paths.hpp"
 
 #ifdef BUILTIN_NSP
 #include <switch.h>
 #include "nspmini.hpp"
-#endif
-
-#ifndef NXKIT_APP_VERSION
-#define NXKIT_APP_VERSION "unknown"
 #endif
 
 using namespace brls::literals;
@@ -103,6 +111,415 @@ uint64_t clearThumbCache() {
         closedir(dir);
     }
     return freed;
+}
+
+// --- Archive extraction -----------------------------------------------------
+
+/// Extraction runs off the UI thread and can take a while, so each step lands
+/// in the device log next to the other diagnostics.
+void unpackLog(const std::string& line) {
+#ifdef __SWITCH__
+    FILE* file = fopen("sdmc:/switch/nxkit/qr_debug.log", "a");
+#else
+    FILE* file = fopen("/tmp/qr_debug.log", "a");
+#endif
+    if (!file) return;
+    fprintf(file, "unpack: %s\n", line.c_str());
+    fclose(file);
+}
+
+/// libarchive reports English messages aimed at developers; map the frequent
+/// ones to something a user can act on. Unknown errors keep the raw text.
+std::string unpackErrorText(const std::string& error) {
+    std::string lower = error;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return (char)std::tolower(c); });
+
+    auto contains = [&lower](const char* needle) {
+        return lower.find(needle) != std::string::npos;
+    };
+
+    if (contains("incomplete archive") || contains("truncated zip"))
+        return brls::getStr("cloud/settings/unpack_err_incomplete");
+    if (contains("passphrase") || contains("encrypted"))
+        return brls::getStr("cloud/settings/unpack_err_encrypted");
+    if (contains("decompression failed") || contains("truncated") ||
+        contains("damaged") || contains("corrupt") ||
+        contains("unexpected end") || contains("checksum"))
+        return brls::getStr("cloud/settings/unpack_err_damaged");
+    if (contains("no space") || contains("write error") ||
+        contains("cannot write"))
+        return brls::getStr("cloud/settings/unpack_err_nospace");
+    if (contains("unsupported") || contains("not supported") ||
+        contains("unknown compression"))
+        return brls::getStr("cloud/settings/unpack_err_unsupported");
+    if (contains("no such file") || contains("failed to open") ||
+        contains("cannot open"))
+        return brls::getStr("cloud/settings/unpack_err_open");
+    return error;
+}
+
+std::string localBaseName(const std::string& path) {
+    size_t slash = path.find_last_of('/');
+    return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+std::string localParentOf(const std::string& path) {
+    size_t slash = path.find_last_of('/');
+    return slash == std::string::npos ? std::string("/") : path.substr(0, slash);
+}
+
+std::string localJoin(const std::string& dir, const std::string& name) {
+    if (dir.empty()) return name;
+    if (dir.back() == '/') return dir + name;
+    return dir + "/" + name;
+}
+
+bool localExists(const std::string& path) {
+    struct stat st;
+    return stat(path.c_str(), &st) == 0;
+}
+
+std::string uniqueLocalDir(const std::string& base) {
+    if (!localExists(base)) return base;
+    for (int i = 2; i < 1000; i++) {
+        std::string candidate = base + " (" + std::to_string(i) + ")";
+        if (!localExists(candidate)) return candidate;
+    }
+    return base;
+}
+
+/// "photos.tar.gz" -> "photos", so the folder keeps the archive's name.
+std::string archiveStem(const std::string& path) {
+    std::string name = localBaseName(path);
+    for (const char* suffix : {".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst",
+                               ".tgz", ".tbz2", ".txz", ".zip", ".7z", ".rar",
+                               ".tar", ".gz", ".bz2", ".xz", ".zst", ".iso"}) {
+        const size_t length = std::string(suffix).size();
+        if (name.size() > length &&
+            name.compare(name.size() - length, length, suffix) == 0) {
+            name.resize(name.size() - length);
+            break;
+        }
+    }
+    return name.empty() ? "unpacked" : name;
+}
+
+std::mutex g_unpackMutex;
+bool g_unpacking = false;
+
+void unpackArchive(const std::string& archivePath,
+                   const std::string& outputDir, const std::string& password,
+                   std::function<void()> onFinished);
+
+/// Explains why a keyboard is about to appear and asks for the archive
+/// password; defined below unpackArchive, which calls it after a passphrase
+/// failure.
+void askArchivePassword(const std::string& archivePath,
+                        const std::string& outputDir);
+
+/// Outcome card; Application::notify() is a no-op in this Borealis build, so
+/// a toast would never show up.
+void showUnpackInfo(const std::string& title, const std::string& message);
+
+/// popActivity() unwinds asynchronously: for the frames of its transition the
+/// page being left is still on the stack. Pushing or presenting anything during
+/// that window tears the activity stack apart and crashes, so wait for it to
+/// settle. The retry bound guarantees the wait cannot spin forever.
+void whenStackSettled(size_t expected, std::function<void()> action,
+                      int tries = 0) {
+    brls::sync([expected, action, tries] {
+        const size_t size = brls::Application::getActivitiesStack().size();
+        if (size <= expected || tries >= 180) {
+            action();
+            return;
+        }
+        whenStackSettled(expected, action, tries + 1);
+    });
+}
+
+}  // namespace
+
+bool isArchiveFile(const std::string& path) {
+    std::string name = localBaseName(path);
+    std::transform(name.begin(), name.end(), name.begin(),
+                   [](unsigned char c) { return (char)std::tolower(c); });
+    for (const char* suffix : {".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst",
+                               ".tgz", ".tbz2", ".txz", ".zip", ".7z", ".rar",
+                               ".tar", ".gz", ".bz2", ".xz", ".zst", ".iso"}) {
+        const size_t length = std::string(suffix).size();
+        if (name.size() > length &&
+            name.compare(name.size() - length, length, suffix) == 0)
+            return true;
+    }
+    return false;
+}
+
+void unpackArchiveBeside(const std::string& archivePath,
+                         std::function<void()> onFinished) {
+    const std::string outputDir = uniqueLocalDir(
+        localJoin(localParentOf(archivePath), archiveStem(archivePath)));
+    unpackLog("extract beside " + archivePath + " -> " + outputDir);
+    unpackArchive(archivePath, outputDir, std::string(), std::move(onFinished));
+}
+
+namespace {
+
+/// Extracts in the background behind a cancellable card; encrypted archives
+/// ask for the password and retry with it.
+void unpackArchive(const std::string& archivePath,
+                   const std::string& outputDir, const std::string& password,
+                   std::function<void()> onFinished = nullptr) {
+    {
+        std::lock_guard<std::mutex> lock(g_unpackMutex);
+        if (g_unpacking) {
+            brls::Application::notify("cloud/settings/unpack_busy"_i18n);
+            return;
+        }
+        g_unpacking = true;
+    }
+    unpackLog("start " + archivePath + " -> " + outputDir +
+              (password.empty() ? "" : " (password)"));
+
+    brls::Theme theme = brls::Application::getTheme();
+    brls::Box* card = makePopupCard(46);
+
+    brls::Label* title = new brls::Label();
+    title->setText("cloud/settings/unpacking"_i18n);
+    title->setFontSize(19);
+    title->setHeight(24);
+    title->setTextColor(theme["cloud/text"]);
+    card->addView(title);
+
+    brls::Label* detail = new brls::Label();
+    detail->setText("0 B");
+    detail->setFontSize(15);
+    detail->setMarginTop(10);
+    detail->setTextColor(theme["cloud/text_secondary"]);
+    card->addView(detail);
+
+    // Track + fill: a plain Box pair keeps the bar in the same theme colours
+    // as the rest of the card without pulling in another widget.
+    brls::Box* track = new brls::Box(brls::Axis::ROW);
+    track->setWidthPercentage(100);
+    track->setHeight(8);
+    track->setMarginTop(14);
+    track->setCornerRadius(4);
+    track->setBackgroundColor(theme["cloud/surface_alt"]);
+
+    brls::Box* fill = new brls::Box();
+    fill->setHeight(8);
+    fill->setCornerRadius(4);
+    fill->setBackgroundColor(theme["brls/accent"]);
+    fill->setWidthPercentage(0);
+    track->addView(fill);
+    card->addView(track);
+
+    brls::Box* actions = new brls::Box(brls::Axis::ROW);
+    actions->setAlignItems(brls::AlignItems::CENTER);
+    actions->setJustifyContent(brls::JustifyContent::CENTER);
+    actions->setWidthPercentage(100);
+    actions->setMarginTop(20);
+
+    auto cancelled = std::make_shared<std::atomic<bool>>(false);
+    auto alive = std::make_shared<std::atomic<bool>>(true);
+    auto abort = [cancelled, alive] {
+        cancelled->store(true);
+        alive->store(false);
+        brls::Application::popActivity();
+    };
+
+    PillButton* cancelButton =
+        new PillButton("cloud/files/action/cancel"_i18n, false, abort);
+    cancelButton->dropTrailingMargin();
+    actions->addView(cancelButton);
+    card->addView(actions);
+
+    card->registerAction("hints/back"_i18n, brls::BUTTON_B,
+                         [abort](brls::View*) {
+                             abort();
+                             return true;
+                         });
+    presentPopup(card, cancelButton);
+
+    cpr::async([archivePath, outputDir, password, cancelled, alive, detail,
+                fill, onFinished] {
+        auto last = std::chrono::steady_clock::now();
+        ArchiveExtractResult result = extractArchive(
+            archivePath, outputDir, password,
+            [cancelled] { return cancelled->load(); },
+            [&](uint64_t bytes, uint64_t total, int files,
+                const std::string&) {
+                auto now = std::chrono::steady_clock::now();
+                if (now - last < std::chrono::milliseconds(200)) return;
+                last = now;
+                std::string text = formatCacheBytes(bytes);
+                if (total > 0)
+                    text += " / " + formatCacheBytes(total);
+                text += "  ·  " + std::to_string(files);
+                const float percent =
+                    total > 0 ? std::min(1.0f, (float)bytes / (float)total)
+                              : 0.0f;
+                brls::sync([alive, detail, fill, text, percent] {
+                    if (!alive->load()) return;
+                    detail->setText(text);
+                    fill->setWidthPercentage(percent * 100.0f);
+                    fill->invalidate();
+                });
+            });
+
+        const bool stopped = cancelled->load();
+        unpackLog("done ok=" + std::to_string(result.ok ? 1 : 0) + " files=" +
+                  std::to_string(result.files) + " bytes=" +
+                  std::to_string(result.bytes) + " err=" + result.error);
+        brls::sync([alive, result, stopped, archivePath, outputDir,
+                    onFinished] {
+            {
+                std::lock_guard<std::mutex> lock(g_unpackMutex);
+                g_unpacking = false;
+            }
+            // Close the progress card first and only then react to the result,
+            // so nothing is pushed or presented during its fade-out.
+            const size_t base = brls::Application::getActivitiesStack().size();
+            bool cardClosed = false;
+            if (alive->load()) {
+                alive->store(false);
+                cardClosed = true;
+                brls::Application::popActivity();
+            }
+            // The caller (SD card file manager) refreshes its listing first.
+            if (onFinished) onFinished();
+            // Toast-style notifications are not implemented in this Borealis
+            // build, so every outcome is shown as a card once the progress
+            // card has fully left the stack.
+            const size_t settled = cardClosed ? base - 1 : base;
+            if (result.ok) {
+                const std::string message = brls::getStr(
+                    "cloud/settings/unpack_done", result.files, outputDir);
+                whenStackSettled(settled, [message] {
+                    showUnpackInfo("cloud/settings/unpack_done_title"_i18n,
+                                   message);
+                });
+                return;
+            }
+            if (stopped || result.error == "cancelled") {
+                whenStackSettled(settled, [] {
+                    showUnpackInfo(
+                        "cloud/settings/unpack_done_title"_i18n,
+                        "cloud/settings/unpack_cancelled"_i18n);
+                });
+                return;
+            }
+            if (result.error == "passphrase") {
+                // The card has to be off the stack before the password card
+                // appears: pushing during its fade-out corrupts the stack.
+                whenStackSettled(settled, [archivePath, outputDir] {
+                    askArchivePassword(archivePath, outputDir);
+                });
+                return;
+            }
+            const std::string message = brls::getStr(
+                "cloud/settings/unpack_failed", unpackErrorText(result.error));
+            whenStackSettled(settled, [message] {
+                showUnpackInfo("cloud/settings/unpack_failed_title"_i18n,
+                               message);
+            });
+        });
+    });
+}
+
+/// Encrypted archive: say why a keyboard is coming instead of just opening it,
+/// then collect the password and restart extraction.
+void askArchivePassword(const std::string& archivePath,
+                        const std::string& outputDir) {
+    brls::Theme theme = brls::Application::getTheme();
+    brls::Box* card = makePopupCard(46);
+
+    brls::Label* title = new brls::Label();
+    title->setText("cloud/settings/unpack_encrypted"_i18n);
+    title->setFontSize(19);
+    title->setHeight(24);
+    title->setTextColor(theme["cloud/text"]);
+    card->addView(title);
+
+    brls::Label* message = new brls::Label();
+    message->setText("cloud/settings/unpack_password_hint"_i18n);
+    message->setFontSize(13);
+    message->setMarginTop(10);
+    message->setTextColor(theme["cloud/text_secondary"]);
+    card->addView(message);
+
+    brls::Box* actions = new brls::Box(brls::Axis::ROW);
+    actions->setAlignItems(brls::AlignItems::CENTER);
+    actions->setJustifyContent(brls::JustifyContent::FLEX_END);
+    actions->setWidthPercentage(100);
+    actions->setMarginTop(22);
+
+    actions->addView(
+        new PillButton("cloud/files/action/cancel"_i18n, false,
+                       [] { brls::Application::popActivity(); }));
+
+    PillButton* enter = new PillButton(
+        "cloud/settings/unpack_password_action"_i18n, false,
+        [archivePath, outputDir] {
+            // swkbdShow() blocks the UI and hands back its text inside this
+            // handler, so the card leaves the stack first, the keyboard opens
+            // on a settled stack, and extraction restarts a frame later.
+            const size_t base =
+                brls::Application::getActivitiesStack().size();
+            brls::Application::popActivity();
+            whenStackSettled(base - 1, [archivePath, outputDir] {
+                brls::Application::getImeManager()->openForText(
+                    [archivePath, outputDir](std::string typed) {
+                        if (typed.empty()) {
+                            brls::Application::notify(
+                                "cloud/settings/unpack_cancelled"_i18n);
+                            return;
+                        }
+                        brls::sync([archivePath, outputDir, typed] {
+                            unpackArchive(archivePath, outputDir, typed);
+                        });
+                    },
+                    "cloud/settings/unpack_password"_i18n, "", 64);
+            });
+        });
+    enter->dropTrailingMargin();
+    actions->addView(enter);
+    card->addView(actions);
+    presentPopup(card, enter);
+}
+
+/// Single-button result card, reused for success, failure and cancellation.
+void showUnpackInfo(const std::string& title, const std::string& message) {
+    brls::Theme theme = brls::Application::getTheme();
+    brls::Box* card = makePopupCard(46);
+
+    brls::Label* titleLabel = new brls::Label();
+    titleLabel->setText(title);
+    titleLabel->setFontSize(19);
+    titleLabel->setHeight(24);
+    titleLabel->setTextColor(theme["cloud/text"]);
+    card->addView(titleLabel);
+
+    brls::Label* messageLabel = new brls::Label();
+    messageLabel->setText(message);
+    messageLabel->setFontSize(13);
+    messageLabel->setMarginTop(10);
+    messageLabel->setTextColor(theme["cloud/text_secondary"]);
+    card->addView(messageLabel);
+
+    brls::Box* actions = new brls::Box(brls::Axis::ROW);
+    actions->setAlignItems(brls::AlignItems::CENTER);
+    actions->setJustifyContent(brls::JustifyContent::FLEX_END);
+    actions->setWidthPercentage(100);
+    actions->setMarginTop(22);
+
+    PillButton* ok = new PillButton("cloud/settings/unpack_ok"_i18n, false,
+                                    [] { brls::Application::popActivity(); });
+    ok->dropTrailingMargin();
+    actions->addView(ok);
+    card->addView(actions);
+    presentPopup(card, ok);
 }
 
 #ifdef BUILTIN_NSP
@@ -502,10 +919,10 @@ brls::View* SettingsPage::createContentView() {
 
     content->addView(playback);
 
-    // --- Storage & updates --------------------------------------------------
-    content->addView(sectionLabel("cloud/settings/section_maintenance"_i18n));
+    // --- Local files --------------------------------------------------------
+    content->addView(sectionLabel("cloud/settings/section_local"_i18n));
 
-    brls::Box* maintenance = card();
+    brls::Box* localFiles = card();
 
     ActionRow* cacheRow = new ActionRow(
         "cloud/profile/cache"_i18n,
@@ -530,8 +947,47 @@ brls::View* SettingsPage::createContentView() {
         });
         dialog->open();
     });
-    maintenance->addView(cacheRow);
-    maintenance->addView(divider());
+    localFiles->addView(cacheRow);
+    localFiles->addView(divider());
+    localFiles->addView(
+        new ActionRow("cloud/settings/screenshot"_i18n, "", [] {
+            brls::Application::pushActivity(new ScreenshotPage());
+        }));
+    localFiles->addView(divider());
+    localFiles->addView(new ActionRow("cloud/settings/sdcard"_i18n, "", [] {
+        brls::Application::pushActivity(new SdFilePage());
+    }));
+    content->addView(localFiles);
+
+    // --- General ------------------------------------------------------------
+    content->addView(sectionLabel("cloud/settings/section_general"_i18n));
+
+    brls::Box* general = card();
+    general->addView(new ToggleRow(
+        "cloud/settings/status_bar"_i18n,
+        "cloud/settings/status_bar_detail"_i18n,
+        config.getBool("ui.status_bar", true), [](bool value) {
+            writeBool("ui.status_bar", value);
+        }));
+    general->addView(divider());
+    general->addView(new ToggleRow(
+        "cloud/settings/boot_splash"_i18n,
+        "cloud/settings/boot_splash_detail"_i18n,
+        config.getBool("ui.boot_splash", true), [](bool value) {
+            writeBool("ui.boot_splash", value);
+        }));
+#ifdef BUILTIN_NSP
+    general->addView(divider());
+    general->addView(new ActionRow("cloud/profile/desktop"_i18n, "", [] {
+        installDesktopIcon();
+    }));
+#endif
+    content->addView(general);
+
+    // --- Updates ------------------------------------------------------------
+    content->addView(sectionLabel("cloud/settings/section_update"_i18n));
+
+    brls::Box* updates = card();
 
     ActionRow* updateRow =
         new ActionRow("cloud/profile/check_update"_i18n, "", nullptr);
@@ -550,46 +1006,8 @@ brls::View* SettingsPage::createContentView() {
             });
         });
     });
-    maintenance->addView(updateRow);
-
-#ifdef BUILTIN_NSP
-    maintenance->addView(divider());
-    maintenance->addView(new ActionRow("cloud/profile/desktop"_i18n, "", [] {
-        installDesktopIcon();
-    }));
-#endif
-
-    content->addView(maintenance);
-
-    // --- General ------------------------------------------------------------
-    content->addView(sectionLabel("cloud/settings/section_general"_i18n));
-
-    brls::Box* about = card();
-    about->addView(new ToggleRow(
-        "cloud/settings/status_bar"_i18n,
-        "cloud/settings/status_bar_detail"_i18n,
-        config.getBool("ui.status_bar", true), [](bool value) {
-            writeBool("ui.status_bar", value);
-        }));
-    about->addView(divider());
-    about->addView(new ToggleRow(
-        "cloud/settings/boot_splash"_i18n,
-        "cloud/settings/boot_splash_detail"_i18n,
-        config.getBool("ui.boot_splash", true), [](bool value) {
-            writeBool("ui.boot_splash", value);
-        }));
-    about->addView(divider());
-    about->addView(new ActionRow(
-        "cloud/settings/licenses"_i18n, "", [] {
-            brls::Application::pushActivity(
-                new InfoPage(InfoPage::Section::Licenses));
-        }));
-    about->addView(divider());
-    // The version row doubles as the entry to the release history.
-    about->addView(new ActionRow(
-        "cloud/settings/version"_i18n, std::string("v") + NXKIT_APP_VERSION,
-        [] { brls::Application::pushActivity(createReleaseHistoryActivity()); }));
-    content->addView(about);
+    updates->addView(updateRow);
+    content->addView(updates);
 
     // --- Diagnostics --------------------------------------------------------
     content->addView(sectionLabel("cloud/settings/section_diagnostics"_i18n));

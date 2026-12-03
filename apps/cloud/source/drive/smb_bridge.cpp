@@ -30,10 +30,10 @@ constexpr int kFirstPort = 19080;
 constexpr int kPortTries = 12;
 constexpr size_t kChunkSize = 256 * 1024;
 constexpr size_t kMaxHeaderBytes = 16 * 1024;
-/// One worker can sit in a long video stream, so keep a couple spare for the
-/// image and document viewers.
-constexpr size_t kWorkerCount = 3;
-constexpr size_t kMaxQueued = 6;
+/// One worker can sit in a long video stream, and a parallel download opens
+/// one per range, so keep a full set plus the viewers' spare.
+constexpr size_t kWorkerCount = 6;
+constexpr size_t kMaxQueued = 8;
 /// The devkitPro default is 128 KiB, which libsmb2's read path can scrape.
 constexpr size_t kThreadStackBytes = 512 * 1024;
 /// A client that connects and then says nothing must not pin a worker.
@@ -258,22 +258,71 @@ void streamFile(int fd, SmbSession& session, smb2fh* file, uint64_t start,
                 uint64_t end) {
     std::vector<char> buffer(kChunkSize);
     uint64_t offset = start;
+    uint64_t bytes = 0;
+    uint64_t reads = 0;
+    int64_t readUs = 0;
+    int64_t slowestUs = 0;
+    size_t smallest = 0;
+    const auto began = std::chrono::steady_clock::now();
+    logDebug("bridge: stream start " +
+             std::to_string((end - start + 1) / (1024 * 1024)) + "MB chunk=" +
+             std::to_string(kChunkSize / 1024) + "KB maxRead=" +
+             std::to_string(session.maxReadSize() / 1024) + "KB");
+    uint64_t nextReport = 16ull * 1024 * 1024;
     while (offset <= end) {
         size_t want = (size_t)std::min<uint64_t>(kChunkSize, end - offset + 1);
+        const auto before = std::chrono::steady_clock::now();
         std::string error;
         int count = session.readAt(file, offset, buffer.data(), want, error);
+        const int64_t elapsed = std::chrono::duration_cast<
+            std::chrono::microseconds>(std::chrono::steady_clock::now() - before)
+                                    .count();
         if (count <= 0) {
             logDebug("bridge: read failed at " + std::to_string(offset) + ": " +
                      error);
             return;
         }
+        ++reads;
+        bytes += (uint64_t)count;
+        readUs += elapsed;
+        if (elapsed > slowestUs) slowestUs = elapsed;
+        if (smallest == 0 || (size_t)count < smallest) smallest = (size_t)count;
         if (!sendAll(fd, buffer.data(), (size_t)count)) {
             logDebug("bridge: client closed at " + std::to_string(offset));
             return;
         }
         offset += (uint64_t)count;
+        if (bytes >= nextReport) {
+            nextReport += 16ull * 1024 * 1024;
+            const double secs =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                             began)
+                    .count();
+            char progress[256];
+            snprintf(progress, sizeof(progress),
+                     "bridge: rate %.2f MB/s (%lluMB) reads=%llu avgRead=%.1fms "
+                     "minRead=%zuKB",
+                     secs > 0 ? (double)bytes / (1024.0 * 1024.0) / secs : 0.0,
+                     (unsigned long long)(bytes / (1024 * 1024)),
+                     (unsigned long long)reads,
+                     reads ? (double)readUs / 1000.0 / (double)reads : 0.0,
+                     smallest / 1024);
+            logDebug(progress);
+        }
     }
-    logDebug("bridge: stream finished at " + std::to_string(offset));
+    const double seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - began)
+            .count();
+    char line[320];
+    snprintf(line, sizeof(line),
+             "bridge: stream %.1f MB in %.2fs = %.2f MB/s, reads=%llu "
+             "avgRead=%.1fms maxRead=%.1fms minRead=%zuKB",
+             (double)bytes / (1024.0 * 1024.0), seconds,
+             seconds > 0 ? (double)bytes / (1024.0 * 1024.0) / seconds : 0.0,
+             (unsigned long long)reads,
+             reads ? (double)readUs / 1000.0 / (double)reads : 0.0,
+             (double)slowestUs / 1000.0, smallest / 1024);
+    logDebug(line);
 }
 
 void serveClient(int fd) {

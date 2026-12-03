@@ -78,6 +78,8 @@ public:
     /// Reads up to len bytes at offset. Returns the byte count, -1 on error.
     int readAt(smb2fh* file, uint64_t offset, void* buffer, size_t len,
                std::string& error);
+    /// Largest read the negotiated session will put in one SMB2 request.
+    size_t maxReadSize() const;
     void closeFile(smb2fh* file);
 
 private:

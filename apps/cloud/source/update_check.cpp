@@ -7,11 +7,14 @@
 #include <algorithm>
 #include <cstdlib>
 #include <ctime>
+#include <functional>
 #include <vector>
 
 #include <borealis.hpp>
 #include <cpr/async.h>
 
+#include "cloud/pages/info_page.hpp"
+#include "cloud/ui/popup.hpp"
 #include "nxkit/http_client.hpp"
 
 #ifndef NXKIT_APP_VERSION
@@ -23,6 +26,20 @@ using namespace brls::literals;
 namespace cloud {
 
 namespace {
+
+/// Pushing an activity while a pop is still animating out tears the stack
+/// apart, so the release history is only opened once the popup has left.
+void whenStackSettled(size_t expected, std::function<void()> action,
+                      int tries = 0) {
+    brls::sync([expected, action, tries] {
+        const size_t size = brls::Application::getActivitiesStack().size();
+        if (size <= expected || tries >= 180) {
+            action();
+            return;
+        }
+        whenStackSettled(expected, action, tries + 1);
+    });
+}
 
 constexpr const char* kStoreBaseUrl = "https://ecfun.cc";
 constexpr const char* kStoreAppPath = "/api/v1/apps/cloud";
@@ -193,10 +210,45 @@ void presentUpdateResult(const UpdateInfo& info, bool ok,
         return;
     }
     if (!manual) return;
-    brls::Dialog* dialog = new brls::Dialog(
-        "cloud/update/up_to_date"_i18n + " " + NXKIT_APP_VERSION);
-    dialog->addButton("cloud/profile/ok"_i18n, [] {});
-    dialog->open();
+
+    // Already on the newest build: the only thing to offer besides "OK" is the
+    // release history, so it sits in the same card instead of on the about
+    // page.
+    brls::Theme theme = brls::Application::getTheme();
+    brls::Box* card = makePopupCard(44);
+
+    brls::Label* title = new brls::Label();
+    title->setText("cloud/update/up_to_date"_i18n + " " + NXKIT_APP_VERSION);
+    title->setFontSize(19);
+    title->setWidthPercentage(100);
+    title->setSingleLine(false);
+    title->setTextColor(theme["cloud/text"]);
+    card->addView(title);
+
+    brls::Box* actions = new brls::Box(brls::Axis::ROW);
+    actions->setAlignItems(brls::AlignItems::CENTER);
+    actions->setJustifyContent(brls::JustifyContent::FLEX_END);
+    actions->setWidthPercentage(100);
+    actions->setMarginTop(22);
+
+    PillButton* history =
+        new PillButton("cloud/profile/changelog"_i18n, false, [] {
+            const size_t base = brls::Application::getActivitiesStack().size();
+            brls::Application::popActivity();
+            whenStackSettled(base - 1, [] {
+                brls::Application::pushActivity(createReleaseHistoryActivity());
+            });
+        });
+    actions->addView(history);
+
+    PillButton* okButton = new PillButton("cloud/profile/ok"_i18n, false, [] {
+        brls::Application::popActivity();
+    });
+    okButton->dropTrailingMargin();
+    actions->addView(okButton);
+
+    card->addView(actions);
+    presentPopup(card, okButton);
 }
 
 }  // namespace cloud

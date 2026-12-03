@@ -24,6 +24,8 @@ private:
     /// Cleared when the page is destroyed, so late update-check replies do not
     /// touch a freed row.
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+    /// True while a background update check is running, so a second press on
+    /// the row does not start another one.
     bool checkingUpdate = false;
 };
 

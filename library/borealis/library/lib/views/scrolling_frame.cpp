@@ -154,6 +154,14 @@ void ScrollingFrame::naturalScrollingBehaviour()
     if (behavior != ScrollingBehavior::NATURAL)
         return;
 
+    // A translucent activity (popup, dropdown…) on top still draws the page
+    // underneath, but the focus belongs to that overlay. Reclaiming it here
+    // moved the cursor onto rows hidden behind the dim layer, which also let
+    // stray button presses fire actions on the page below.
+    auto activities = Application::getActivitiesStack();
+    if (activities.empty() || this->getParentActivity() != activities.back())
+        return;
+
     if (focused || childFocused)
     {
         // If current focus view is outside scrolling bounds,

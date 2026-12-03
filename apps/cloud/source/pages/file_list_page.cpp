@@ -1227,11 +1227,34 @@ void FileListPage::setup() {
     // first so folder navigation still works.
 
     if (this->mode == Mode::Picker) {
+        // The picker is pushed as a plain activity, so nothing draws the key
+        // hints; without them "select this folder" had no visible entry point.
+        brls::Box* bar = new brls::Box(brls::Axis::ROW);
+        bar->setAlignItems(brls::AlignItems::CENTER);
+        bar->setPadding(6, 40, 14, 40);
+
+        brls::Label* hint = new brls::Label();
+        hint->setText("Y  " + brls::getStr("cloud/files/pick_here") + "    B  " +
+                      brls::getStr("hints/back"));
+        hint->setFontSize(14);
+        hint->setTextColor(theme["cloud/text_secondary"]);
+        bar->addView(hint);
+        this->addView(bar);
+
         // Y picks the current directory.
         this->registerAction(
             "cloud/files/pick_here"_i18n, brls::BUTTON_Y,
             [this](brls::View*) -> bool {
                 this->pickCurrentDirectory();
+                return true;
+            });
+        // As its own activity the picker has no tab frame behind it, so B has
+        // to walk up the tree on its own and close the page at the root.
+        this->registerAction(
+            "hints/back"_i18n, brls::BUTTON_B,
+            [this](brls::View*) -> bool {
+                if (!this->onBackRequested())
+                    brls::Application::popActivity();
                 return true;
             });
     } else {
@@ -1768,8 +1791,11 @@ void FileListPage::applyFiles(const std::vector<DriveFile>& files, int total,
 
     // Only treat the folder as empty when the server says so: an empty page
     // for a non-empty folder would otherwise flash the empty state illustration
-    // for one frame while the directory loads.
-    if (source->files.empty() && this->total == 0) {
+    // for one frame while the directory loads. In picker mode files are
+    // filtered out, so a folder holding only files lists nothing at all and
+    // would otherwise stay blank with no way to pick it.
+    if (source->files.empty() &&
+        (this->total == 0 || this->mode == Mode::Picker)) {
         this->showEmptyState();
         return;
     }
@@ -2106,6 +2132,11 @@ void FileListPage::startUpload(const std::string& localPath,
 }
 
 void FileListPage::pickCurrentDirectory() {
+    listLog(std::string("picker: pick dir='") + this->pathStack.back().second +
+            "' picked=" + (this->picked ? "1" : "0") + " stack=" +
+            std::to_string(brls::Application::getActivitiesStack().size()));
+    if (this->picked) return;
+    this->picked = true;
     if (this->pickCallback)
         this->pickCallback(this->pathStack.back().first,
                            this->pathStack.back().second);

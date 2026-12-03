@@ -901,6 +901,69 @@ private:
     brls::Box* list = nullptr;
 };
 
+/// Tappable row at the bottom of the about page (licenses). The static fact
+/// rows are not focusable, this one draws its own highlight because it is the
+/// only interactive element on the page.
+class AboutActionRow : public brls::Box {
+public:
+    explicit AboutActionRow(const std::string& title)
+        : action(nullptr) {
+        brls::Theme theme = brls::Application::getTheme();
+
+        this->setAxis(brls::Axis::ROW);
+        this->setAlignItems(brls::AlignItems::CENTER);
+        this->setPadding(12, 18, 12, 18);
+        this->setCornerRadius(14);
+        this->setFocusable(true);
+
+        brls::Label* label = new brls::Label();
+        label->setText(title);
+        label->setFontSize(15);
+        label->setTextColor(theme["cloud/text"]);
+        label->setGrow(1);
+        this->addView(label);
+
+        this->valueLabel = new brls::Label();
+        this->valueLabel->setFontSize(14);
+        this->valueLabel->setTextColor(theme["cloud/text_secondary"]);
+        this->valueLabel->setHorizontalAlign(brls::HorizontalAlign::RIGHT);
+        this->addView(this->valueLabel);
+
+        this->registerAction("hints/ok"_i18n, brls::BUTTON_A,
+                             [this](brls::View*) {
+                                 if (this->action) this->action();
+                                 return true;
+                             });
+        this->refreshStyle();
+    }
+
+    void setAction(std::function<void()> callback) {
+        this->action = std::move(callback);
+    }
+
+    void setValue(const std::string& text) { this->valueLabel->setText(text); }
+
+    void onFocusGained() override {
+        brls::Box::onFocusGained();
+        this->refreshStyle();
+    }
+
+    void onFocusLost() override {
+        brls::Box::onFocusLost();
+        this->refreshStyle();
+    }
+
+private:
+    void refreshStyle() {
+        brls::Theme theme = brls::Application::getTheme();
+        this->setBackgroundColor(
+            this->isFocused() ? theme["cloud/surface_alt"] : nvgRGBA(0, 0, 0, 0));
+    }
+
+    std::function<void()> action;
+    brls::Label* valueLabel = nullptr;
+};
+
 brls::View* buildAbout(brls::View** focusTarget) {
     brls::Theme theme = brls::Application::getTheme();
 
@@ -960,6 +1023,7 @@ brls::View* buildAbout(brls::View** focusTarget) {
     version->setTextColor(nvgRGB(255, 255, 255));
     version->setHeight(18);
     versionPill->addView(version);
+
     hero->addView(versionPill);
     content->addView(hero);
 
@@ -1074,13 +1138,29 @@ brls::View* buildAbout(brls::View** focusTarget) {
     thanks->setMarginTop(16);
     content->addView(thanks);
 
+    // --- Licenses -----------------------------------------------------------
+    brls::Box* links = new brls::Box(brls::Axis::COLUMN);
+    links->setMarginTop(16);
+    links->setPadding(6, 10, 6, 10);
+    links->setCornerRadius(20);
+    links->setBackgroundColor(theme["cloud/surface"]);
+
+    AboutActionRow* licenseRow =
+        new AboutActionRow("cloud/settings/licenses"_i18n);
+    licenseRow->setAction([] {
+        brls::Application::pushActivity(
+            new InfoPage(InfoPage::Section::Licenses));
+    });
+    links->addView(licenseRow);
+    content->addView(links);
+
     brls::Box* bottomGap = new brls::Box();
     bottomGap->setHeight(10);
     content->addView(bottomGap);
 
     scroller->setContentView(content);
-    // Nothing on this page is interactive, but the activity still needs a
-    // focus target so that B (and popActivity) work; the ring is hidden.
+    // Only the licenses row at the bottom is focusable; the page itself takes
+    // the focus so B always reaches the root action.
     *focusTarget = scroller;
     return scroller;
 }

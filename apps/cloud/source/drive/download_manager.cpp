@@ -552,6 +552,10 @@ namespace {
 /// Drives whose CDN links support byte ranges are worth opening several
 /// connections for. Everything else keeps the plain single stream.
 bool supportsRangeDownload(const std::string& url) {
+    // The SMB bridge serves 206 for byte ranges, so SMB files benefit from the
+    // same parallel connections as the cloud drives: one SMB2 stream is bound
+    // to roughly 10 MB/s on the console's Wi-Fi, four streams add up.
+    if (url.rfind("http://127.0.0.1:", 0) == 0) return true;
     return url.find("quark.cn") != std::string::npos ||
            url.find("baidupcs.com") != std::string::npos ||
            url.find("pcs.baidu.com") != std::string::npos;

@@ -44,6 +44,9 @@ private:
 
     brls::Box* buildSelectBar();
     void rebuild();
+    /// True while this page is the activity the user is looking at; a buried
+    /// page must never move the focus.
+    bool isTopActivity() const;
     void buildEmptyState();
     brls::Box* sectionHeader(const std::string& title, size_t count,
                              bool spaced, brls::Label** summaryOut = nullptr);
