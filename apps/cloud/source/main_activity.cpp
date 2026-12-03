@@ -20,6 +20,7 @@
 #include "cloud/update_check.hpp"
 #include "cloud/util/analytics.hpp"
 #include "cloud/util/announcement.hpp"
+#include "cloud/util/sd_share.hpp"
 #include "nxkit/config.hpp"
 #include "nxkit/ui/auto_tab_frame.hpp"
 
@@ -286,6 +287,13 @@ brls::View* MainActivity::createContentView() {
     // announcement dialog waits for the intro to end.
     reportUsage("open");
     afterIntro([] { checkAnnouncement(); });
+
+    // The SD card http share is opt-in, but a share the user left on should
+    // survive a restart.
+    if (nxkit::Config::instance().getBool("share.enabled", false)) {
+        std::string error;
+        SdShare::instance().start(error);
+    }
 
     // Wrap the tabs so the "now playing" pill can float over every section.
     brls::Box* root = new brls::Box(brls::Axis::COLUMN);

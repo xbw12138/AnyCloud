@@ -70,6 +70,12 @@ void PlaybackStore::update(const std::string& id, double seconds,
     if (changed) this->save();
 }
 
+void PlaybackStore::reload() {
+    std::lock_guard<std::mutex> lock(this->mutex);
+    this->entries.clear();
+    this->load();
+}
+
 void PlaybackStore::load() {
     std::ifstream input(nxkit::dataPath(kFileName));
     if (!input.is_open()) return;

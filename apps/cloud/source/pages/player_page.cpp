@@ -25,7 +25,9 @@
 #include "cloud/drive/recent_store.hpp"
 #include "cloud/util/audio_name.hpp"
 #include "cloud/util/error_log.hpp"
+#include "cloud/util/trace_log.hpp"
 #include "cloud/util/http_headers.hpp"
+#include "cloud/util/media_order.hpp"
 #include "cloud/util/range_relay.hpp"
 #include "cloud/util/text_encoding.hpp"
 #include "cpr/async.h"
@@ -810,6 +812,10 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
     if (this->playlistIndex >= this->playlist.size())
         this->playlistIndex = this->playlist.size() - 1;
     this->file = this->playlist[this->playlistIndex];
+    // Only a queue that parsed into distinct episode numbers gets numbered in
+    // the UI; anything else keeps plain names.
+    this->episodeQueue = !this->isAudio && playlistHasEpisodes(this->playlist);
+    this->updateEpisodeInfo();
     logDebug("player: open '" + this->file.name + "' idx=" +
              std::to_string(this->playlistIndex) + "/" +
              std::to_string(this->playlist.size()) +
@@ -953,6 +959,34 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
         this->spinner->setTranslationY(-42);
         this->spinner->setVisibility(brls::Visibility::GONE);
         this->addView(this->spinner);
+
+        // End-of-file card: absolute, bottom right and never focusable, so the
+        // picture keeps the whole screen and the D-pad stays with the page.
+        this->nextPanel = new brls::Box(brls::Axis::COLUMN);
+        this->nextPanel->setPositionType(brls::PositionType::ABSOLUTE);
+        this->nextPanel->setPositionRight(44);
+        this->nextPanel->setPositionBottom(112);
+        this->nextPanel->setWidth(430);
+        this->nextPanel->setPadding(16, 24, 16, 24);
+        this->nextPanel->setCornerRadius(14);
+        this->nextPanel->setBackgroundColor(nvgRGBA(0, 0, 0, 205));
+        this->nextPanel->setFocusable(false);
+        this->nextPanel->setVisibility(brls::Visibility::GONE);
+
+        this->nextNameLabel = new brls::Label();
+        this->nextNameLabel->setFontSize(18);
+        this->nextNameLabel->setSingleLine(true);
+        this->nextNameLabel->setTextColor(nvgRGBA(255, 255, 255, 255));
+        this->nextPanel->addView(this->nextNameLabel);
+
+        this->nextCountLabel = new brls::Label();
+        this->nextCountLabel->setFontSize(13);
+        this->nextCountLabel->setMarginTop(6);
+        this->nextCountLabel->setSingleLine(true);
+        this->nextCountLabel->setTextColor(nvgRGBA(255, 255, 255, 165));
+        this->nextPanel->addView(this->nextCountLabel);
+
+        this->addView(this->nextPanel);
     }
 
 #ifdef NXKIT_WITH_MPV
@@ -960,6 +994,12 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
     this->registerAction(
         "", brls::BUTTON_A,
         [this](brls::View*) -> bool {
+            // The "即将播放" card is waiting: A starts the next entry at once.
+            if (this->waitingNext) {
+                this->cancelNextCountdown();
+                this->playNextEntry();
+                return true;
+            }
             // Audio: A starts the row the D-pad points at; on the playing row
             // it toggles pause like everywhere else.
             if (this->isAudio && this->selectedIndex != this->playlistIndex) {
@@ -1014,6 +1054,12 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
     this->registerAction(
         "", brls::BUTTON_B,
         [this](brls::View*) -> bool {
+            // While the countdown runs B only stops it: the player stays open
+            // on the last frame.
+            if (this->waitingNext) {
+                this->cancelNextCountdown();
+                return true;
+            }
             logDebug("player: exit key, back to list");
             // Remember the position before tearing the player down.
             this->savePosition();
@@ -1111,6 +1157,7 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
 PlayerPage::~PlayerPage() {
     logDebug("player: destroy '" + this->file.name + "'");
     *this->alive = false;
+    this->cancelNextCountdown();
     if (this->osdTimer) {
         brls::cancelDelay(this->osdTimer);
         this->osdTimer = 0;
@@ -1173,6 +1220,8 @@ void PlayerPage::play() {
         " ext=" + extensionOf(this->file.name) +
         " size=" + std::to_string(this->file.size) +
         (this->isAudio ? " audio" : " video"));
+    TraceLog::instance().add(std::string("player: play ") +
+                             (this->isAudio ? "audio" : "video"));
 #ifdef NXKIT_WITH_MPV
     if (this->isAudio) {
         // Reopened from the background overlay: mpv is still decoding this
@@ -1209,6 +1258,9 @@ void PlayerPage::play() {
                 if (this->file.id != fileId) return;
                 logDebug("player: streams n=" + std::to_string(streams.size()) +
                          " err=" + error);
+                TraceLog::instance().add(
+                    "player: streams n=" + std::to_string(streams.size()) +
+                    " err=" + std::to_string(error.size()));
                 if (!error.empty() || streams.empty()) {
                     if (!error.empty())
                         ErrorLog::instance().write(
@@ -1252,6 +1304,9 @@ void PlayerPage::playOriginal() {
                 if (this->file.id != fileId) return;
                 logDebug("player: download info err=" + error +
                          " urlLen=" + std::to_string(url.size()));
+                TraceLog::instance().add(
+                    "player: link err=" + std::to_string(error.size()) +
+                    " urlLen=" + std::to_string(url.size()));
                 if (!error.empty() || url.empty()) {
                     ErrorLog::instance().write(
                         "player: playback link failed provider=" +
@@ -1297,6 +1352,7 @@ void PlayerPage::playOriginal() {
 bool PlayerPage::playAt(size_t index) {
     if (index >= this->playlist.size()) return false;
 
+    if (this->waitingNext) this->cancelNextCountdown();
     this->playlistIndex = index;
     this->selectedIndex = index;
     // The started track leaves the current shuffle round.
@@ -1314,6 +1370,7 @@ bool PlayerPage::playAt(size_t index) {
         this->file.providerId = this->provider->id();
         this->file.provider = this->provider->name();
     }
+    this->updateEpisodeInfo();
     // Local files are opened by path, they cannot be resolved back through a
     // drive later, so they never enter the recent list.
     if (this->provider && this->provider->id() != "local")
@@ -1381,6 +1438,94 @@ bool PlayerPage::playNext() {
         return this->playAt(next);
     }
     return this->playAt(this->playlistIndex + 1);
+}
+
+bool PlayerPage::hasNextEntry() const {
+    if (this->playlist.size() < 2) return false;
+    if (this->playlistIndex + 1 < this->playlist.size()) return true;
+    return this->loopMode == LoopMode::All;
+}
+
+bool PlayerPage::playNextEntry() {
+    if (this->playNext()) return true;
+    if (this->loopMode == LoopMode::All && this->playlist.size() > 1)
+        return this->playAt(0);
+    return false;
+}
+
+void PlayerPage::updateEpisodeInfo() {
+    this->episodeSeason = 0;
+    this->episodeNumber = 0;
+    if (!this->episodeQueue) return;
+    const EpisodeKey key = parseEpisodeKey(this->file.name);
+    if (!key.valid()) return;
+    this->episodeSeason = key.season;
+    this->episodeNumber = key.episode;
+}
+
+std::string PlayerPage::episodeLabel() const {
+    if (this->episodeNumber <= 0) return std::string();
+    if (this->episodeSeason > 0)
+        return brls::getStr("cloud/player/episode_season", this->episodeSeason,
+                            this->episodeNumber);
+    return brls::getStr("cloud/player/episode", this->episodeNumber);
+}
+
+void PlayerPage::startNextCountdown() {
+    if (this->isAudio || !this->nextPanel) return;
+
+    // The card names the entry that is about to start, including the wrap from
+    // the last entry back to the first in "loop all" mode.
+    size_t next = this->playlistIndex + 1;
+    if (this->loopMode == LoopMode::All && next >= this->playlist.size()) next = 0;
+    const std::string name =
+        next < this->playlist.size() ? this->playlist[next].name : std::string();
+
+    if (this->nextNameLabel)
+        this->nextNameLabel->setText(
+            brls::getStr("cloud/player/next_title", name));
+    // The OSD would sit right under the card and show a stale "paused" line.
+    if (this->osdPanel) this->osdPanel->setVisibility(brls::Visibility::GONE);
+
+    this->waitingNext = true;
+    this->nextCountdown = 10;
+    this->tickNextCountdown();
+}
+
+void PlayerPage::cancelNextCountdown() {
+    this->waitingNext = false;
+    this->nextCountdown = 0;
+    if (this->nextTimer) {
+        brls::cancelDelay(this->nextTimer);
+        this->nextTimer = 0;
+    }
+    if (this->nextPanel) this->nextPanel->setVisibility(brls::Visibility::GONE);
+}
+
+void PlayerPage::tickNextCountdown() {
+    if (!this->waitingNext) return;
+
+    if (this->nextCountdown > 0) {
+        if (this->nextCountLabel)
+            this->nextCountLabel->setText(
+                brls::getStr("cloud/player/next_count", this->nextCountdown));
+        if (this->nextPanel)
+            this->nextPanel->setVisibility(brls::Visibility::VISIBLE);
+        this->nextCountdown--;
+        this->nextTimer = brls::delay(1000, [this, alive = this->alive] {
+            if (!*alive) return;
+            this->nextTimer = 0;
+            this->tickNextCountdown();
+        });
+        return;
+    }
+
+    // Time is up: continue like a manual skip would.
+    this->cancelNextCountdown();
+    if (!this->playNextEntry()) {
+        this->playbackEnded = true;
+        brls::Application::popActivity();
+    }
 }
 
 size_t PlayerPage::nextShuffled(bool wrap) {
@@ -1498,6 +1643,7 @@ void PlayerPage::loadPlaybackSettings() {
     if (aspect >= 0 && aspect < kAspectCount) this->aspectIndex = aspect;
     this->subtitlesEnabled = config.getBool("player.subtitles", true);
     this->showKeyHint = config.getBool("player.show_hint", true);
+    this->autoplayNext = config.getBool("player.autoplay", true);
 
 #ifdef NXKIT_WITH_MPV
     const int volume = config.getInt("player.volume", -1);
@@ -1810,6 +1956,10 @@ void PlayerPage::retryWithSoftwareDec() {
         return;
     this->triedSoftwareDec = true;
     logDebug("player: retrying with software decoding");
+    TraceLog::instance().add("player: retry software decode");
+    // A decode degradation is the last thing before a black screen, so keep
+    // the ring on the card while the app is still alive.
+    TraceLog::instance().flush("degrade");
     auto& mpv = nxkit::MPVCore::instance();
     mpv.stop();
     mpv.command_async("set", "hwdec", "no");
@@ -1819,6 +1969,7 @@ void PlayerPage::retryWithSoftwareDec() {
 
 void PlayerPage::onMpvEvent(int event) {
     logDebug("player: mpv event " + std::to_string(event));
+    TraceLog::instance().add("player: mpv event " + std::to_string(event));
 #ifdef NXKIT_WITH_MPV
     using nxkit::MpvEventEnum;
     switch ((MpvEventEnum)event) {
@@ -1872,6 +2023,7 @@ void PlayerPage::onMpvEvent(int event) {
                 !this->lastUrl.empty()) {
                 this->triedFallbackHeaders = true;
                 logDebug("player: retrying with provider download headers");
+                TraceLog::instance().add("player: retry provider headers");
                 this->setStatus("cloud/player/loading"_i18n);
                 this->startUrl(this->lastUrl, this->fallbackHeaders);
                 break;
@@ -1888,6 +2040,7 @@ void PlayerPage::onMpvEvent(int event) {
                                    : this->lastHeaders;
                 if (httpHeaders.empty()) httpHeaders = this->lastHeaders;
                 logDebug("player: retrying baidu link over http");
+                TraceLog::instance().add("player: retry baidu http");
                 this->setStatus("cloud/player/loading"_i18n);
                 this->startUrl(httpUrl, httpHeaders);
                 break;
@@ -1967,10 +2120,18 @@ void PlayerPage::onMpvEvent(int event) {
             this->retryWithSoftwareDec();
             break;
         case MpvEventEnum::END_OF_FILE:
+            TraceLog::instance().add("player: end of file");
             // The video ran to the end: nothing to resume next time.
             PlaybackStore::instance().update(this->file.id, 0, 0);
             if (this->loopMode == LoopMode::One) {
                 this->playAt(this->playlistIndex);
+                return;
+            }
+            // "自动播放下一集": ten seconds to stop the countdown instead of
+            // switching the moment the credits start.
+            if (this->autoplayNext && !this->isAudio && !this->shuffle &&
+                this->hasNextEntry()) {
+                this->startNextCountdown();
                 return;
             }
             // Play the next file of the same directory, if there is one.
@@ -2064,9 +2225,14 @@ void PlayerPage::updateOsd() {
 
     if (!this->metaLabel || this->statusOverride) return;
     std::string meta;
-    if (this->playlist.size() > 1)
-        meta = std::to_string(this->playlistIndex + 1) + "/" +
-               std::to_string(this->playlist.size());
+    // Episode numbers first: on a series queue "第 3 集 · 3/12" reads better
+    // than the plain file counter alone.
+    if (this->episodeQueue) meta = this->episodeLabel();
+    if (this->playlist.size() > 1) {
+        if (!meta.empty()) meta += "  ·  ";
+        meta += std::to_string(this->playlistIndex + 1) + "/" +
+                std::to_string(this->playlist.size());
+    }
     if (this->streamIndex >= 0 && this->streamIndex < (int)this->streams.size()) {
         if (!meta.empty()) meta += "  ·  ";
         meta += this->streams[this->streamIndex].resolution;

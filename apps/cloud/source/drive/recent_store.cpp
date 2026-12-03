@@ -88,6 +88,12 @@ void RecentStore::clear() {
     this->save();
 }
 
+void RecentStore::reload() {
+    std::lock_guard<std::mutex> lock(this->mutex);
+    this->entries.clear();
+    this->load();
+}
+
 void RecentStore::load() {
     std::ifstream input(nxkit::dataPath(kFileName));
     if (!input.is_open()) return;

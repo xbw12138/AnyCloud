@@ -25,9 +25,14 @@
 #include "cloud/pages/local_file_picker.hpp"
 #include "cloud/pages/sd_file_page.hpp"
 #include "cloud/pages/screenshot_page.hpp"
+#include "cloud/pages/tv_page.hpp"
 #include "cloud/ui/popup.hpp"
+#include "cloud/ui/qr_view.hpp"
 #include "cloud/update_check.hpp"
 #include "cloud/util/archive_extract.hpp"
+#include "cloud/util/config_backup.hpp"
+#include "cloud/util/iptv_source.hpp"
+#include "cloud/util/sd_share.hpp"
 #include "cpr/async.h"
 #include "nxkit/config.hpp"
 #include "nxkit/paths.hpp"
@@ -522,6 +527,79 @@ void showUnpackInfo(const std::string& title, const std::string& message) {
     presentPopup(card, ok);
 }
 
+/// Errors coming from the backup / share modules are i18n keys; extraction
+/// errors are plain library text and are shown as-is.
+std::string backupErrorText(const std::string& error) {
+    if (error.rfind("cloud/", 0) == 0) return brls::getStr(error);
+    return error;
+}
+
+/// Share address + QR + PIN, so a phone can join without typing the IP.
+void showShareInfo(const std::string& url) {
+    brls::Theme theme = brls::Application::getTheme();
+    brls::Box* card = makePopupCard(46);
+    card->setAlignItems(brls::AlignItems::CENTER);
+
+    brls::Label* title = new brls::Label();
+    title->setText("cloud/settings/share_title"_i18n);
+    title->setFontSize(19);
+    title->setHeight(24);
+    title->setTextColor(theme["cloud/text"]);
+    card->addView(title);
+
+    // The QR embeds the PIN so scanning lands straight in the share; the
+    // address label keeps the plain url for manual entry.
+    const std::string pin = SdShare::pin();
+    std::string qrContent = url;
+    if (!pin.empty()) qrContent += "/?pin=" + pin;
+
+    QrView* qr = new QrView();
+    qr->setWidth(220);
+    qr->setHeight(220);
+    qr->setMarginTop(16);
+    qr->setContent(qrContent);
+    card->addView(qr);
+
+    brls::Label* address = new brls::Label();
+    address->setText(url);
+    address->setFontSize(17);
+    address->setMarginTop(14);
+    address->setTextColor(theme["cloud/text"]);
+    address->setHorizontalAlign(brls::HorizontalAlign::CENTER);
+    card->addView(address);
+
+    brls::Label* pinLabel = new brls::Label();
+    pinLabel->setText(brls::getStr("cloud/settings/share_info_pin", pin));
+    pinLabel->setFontSize(14);
+    pinLabel->setMarginTop(8);
+    pinLabel->setTextColor(theme["cloud/text_secondary"]);
+    pinLabel->setHorizontalAlign(brls::HorizontalAlign::CENTER);
+    card->addView(pinLabel);
+
+    brls::Label* note = new brls::Label();
+    note->setText("cloud/settings/share_info_note"_i18n);
+    note->setFontSize(13);
+    note->setLineHeight(1.4f);
+    note->setSingleLine(false);
+    note->setWidthPercentage(100);
+    note->setMarginTop(14);
+    note->setTextColor(theme["cloud/text_secondary"]);
+    card->addView(note);
+
+    brls::Box* actions = new brls::Box(brls::Axis::ROW);
+    actions->setAlignItems(brls::AlignItems::CENTER);
+    actions->setJustifyContent(brls::JustifyContent::CENTER);
+    actions->setWidthPercentage(100);
+    actions->setMarginTop(20);
+
+    PillButton* ok = new PillButton("cloud/settings/unpack_ok"_i18n, false,
+                                    [] { brls::Application::popActivity(); });
+    ok->dropTrailingMargin();
+    actions->addView(ok);
+    card->addView(actions);
+    presentPopup(card, ok);
+}
+
 #ifdef BUILTIN_NSP
 // 桌面图标由独立的转发器标题提供。01A0 是 AnyCloud 独占段，0101-0104 已被
 // Switch小程序/应用商店 等项目占用。
@@ -839,6 +917,14 @@ brls::View* SettingsPage::createContentView() {
     brls::Theme theme = brls::Application::getTheme();
     auto& config = nxkit::Config::instance();
 
+    // A share enabled in a previous session must come back when the app was
+    // restarted; create the listener before the rows read its address.
+    if (config.getBool("share.enabled", false) &&
+        !SdShare::instance().running()) {
+        std::string error;
+        SdShare::instance().start(error);
+    }
+
     brls::Box* root = new brls::Box(brls::Axis::COLUMN);
     root->setGrow(1);
     root->setPadding(26, 40, 20, 40);
@@ -916,6 +1002,14 @@ brls::View* SettingsPage::createContentView() {
         config.getBool("player.show_hint", true), [](bool value) {
             writeBool("player.show_hint", value);
         }));
+    playback->addView(divider());
+
+    playback->addView(new ToggleRow(
+        "cloud/settings/autoplay"_i18n,
+        "cloud/settings/autoplay_detail"_i18n,
+        config.getBool("player.autoplay", true), [](bool value) {
+            writeBool("player.autoplay", value);
+        }));
 
     content->addView(playback);
 
@@ -959,6 +1053,138 @@ brls::View* SettingsPage::createContentView() {
     }));
     content->addView(localFiles);
 
+    // --- SD card sharing ----------------------------------------------------
+    content->addView(sectionLabel("cloud/settings/section_share"_i18n));
+
+    brls::Box* sharing = card();
+
+    ActionRow* addressRow = new ActionRow(
+        "cloud/settings/share_address"_i18n,
+        SdShare::instance().running()
+            ? SdShare::instance().url()
+            : std::string("cloud/settings/share_off"_i18n),
+        nullptr);
+    addressRow->setCallback([addressRow] {
+        const std::string url = SdShare::instance().url();
+        if (url.empty()) {
+            showUnpackInfo("cloud/settings/share_title"_i18n,
+                           "cloud/settings/share_disabled"_i18n);
+            return;
+        }
+        showShareInfo(url);
+    });
+
+    sharing->addView(new ToggleRow(
+        "cloud/settings/share_enabled"_i18n,
+        "cloud/settings/share_enabled_detail"_i18n,
+        config.getBool("share.enabled", false),
+        [addressRow](bool value) {
+            writeBool("share.enabled", value);
+            if (value) {
+                std::string error;
+                if (SdShare::instance().start(error)) {
+                    addressRow->setValue(SdShare::instance().url());
+                } else {
+                    writeBool("share.enabled", false);
+                    addressRow->setValue(
+                        brls::getStr("cloud/settings/share_off"));
+                    showUnpackInfo(brls::getStr("cloud/settings/share_title"),
+                                   backupErrorText(error));
+                }
+            } else {
+                SdShare::instance().stop();
+                addressRow->setValue(brls::getStr("cloud/settings/share_off"));
+            }
+        }));
+    sharing->addView(divider());
+    sharing->addView(addressRow);
+
+    ActionRow* pinRow = new ActionRow(
+        "cloud/settings/share_pin"_i18n,
+        SdShare::pin().empty()
+            ? std::string("cloud/settings/share_pin_none"_i18n)
+            : brls::getStr("cloud/settings/share_pin_set", SdShare::pin()),
+        nullptr);
+    pinRow->setCallback([pinRow] {
+        brls::Application::getImeManager()->openForText(
+            [pinRow](std::string typed) {
+                SdShare::setPin(typed);
+                pinRow->setValue(
+                    SdShare::pin().empty()
+                        ? brls::getStr("cloud/settings/share_pin_none")
+                        : brls::getStr("cloud/settings/share_pin_set",
+                                       SdShare::pin()));
+            },
+            brls::getStr("cloud/settings/share_pin_hint"), "", 4);
+    });
+    sharing->addView(divider());
+    sharing->addView(pinRow);
+
+    content->addView(sharing);
+
+    // --- Live TV ------------------------------------------------------------
+    // Hidden from the settings page for now: TvPage and the LAN /tv entry stay
+    // compiled in, only the two rows that expose them are switched off. Flip
+    // the guard below back to 1 to bring the section back.
+#if 0
+    content->addView(sectionLabel("cloud/settings/section_tv"_i18n));
+
+    brls::Box* liveTv = card();
+
+    // "Watch TV" is only offered once a source is set; saving one appends the
+    // row, so the card stays single-row for users who never touched IPTV.
+    auto watchRowFactory = [] {
+        return new ActionRow("cloud/settings/tv_watch"_i18n, "", [] {
+            brls::Application::pushActivity(new TvPage());
+        });
+    };
+
+    ActionRow* tvSourceRow = new ActionRow(
+        "cloud/settings/tv_source"_i18n,
+        iptvSource().empty()
+            ? std::string("cloud/settings/tv_source_unset"_i18n)
+            : iptvSource(),
+        nullptr);
+    liveTv->addView(tvSourceRow);
+
+    auto watchShown = std::make_shared<bool>(false);
+    if (!iptvSource().empty()) {
+        *watchShown = true;
+        liveTv->addView(divider());
+        liveTv->addView(watchRowFactory());
+    }
+
+    tvSourceRow->setCallback([tvSourceRow, liveTv, watchShown, watchRowFactory] {
+        brls::Application::getImeManager()->openForText(
+            [tvSourceRow, liveTv, watchShown, watchRowFactory](
+                std::string typed) {
+                // iptvSetSource() trims and drops the cached playlist, so the
+                // next open fetches the new list.
+                iptvSetSource(typed);
+                const std::string source = iptvSource();
+                brls::sync([tvSourceRow, liveTv, watchShown, watchRowFactory,
+                            source] {
+                    tvSourceRow->setValue(
+                        source.empty()
+                            ? brls::getStr("cloud/settings/tv_source_unset")
+                            : source);
+                    if (!source.empty() && !*watchShown) {
+                        *watchShown = true;
+                        liveTv->addView(divider());
+                        liveTv->addView(watchRowFactory());
+                    }
+                    // Application::notify() is a no-op here, so the hint is a
+                    // one-button card like the other results.
+                    showUnpackInfo(brls::getStr("cloud/settings/tv_source"),
+                                   brls::getStr("cloud/tv/source_saved"));
+                });
+            },
+            brls::getStr("cloud/settings/tv_source"), "", 512, iptvSource());
+    });
+
+    content->addView(liveTv);
+#endif
+
     // --- General ------------------------------------------------------------
     content->addView(sectionLabel("cloud/settings/section_general"_i18n));
 
@@ -982,13 +1208,10 @@ brls::View* SettingsPage::createContentView() {
         installDesktopIcon();
     }));
 #endif
-    content->addView(general);
 
-    // --- Updates ------------------------------------------------------------
-    content->addView(sectionLabel("cloud/settings/section_update"_i18n));
-
-    brls::Box* updates = card();
-
+    // Updates and the config backup are one-off maintenance actions, so they
+    // sit with the other general options instead of sections of their own.
+    general->addView(divider());
     ActionRow* updateRow =
         new ActionRow("cloud/profile/check_update"_i18n, "", nullptr);
     updateRow->setCallback([this, alive = this->alive, updateRow] {
@@ -1006,8 +1229,68 @@ brls::View* SettingsPage::createContentView() {
             });
         });
     });
-    updates->addView(updateRow);
-    content->addView(updates);
+    general->addView(updateRow);
+
+    general->addView(divider());
+    general->addView(new ActionRow(
+        "cloud/settings/backup_export"_i18n, "", [] {
+            const ConfigBackupResult result =
+                exportConfigBackup(configBackupPath());
+            if (!result.ok) {
+                showUnpackInfo(
+                    brls::getStr("cloud/settings/backup_title"),
+                    backupErrorText(result.error));
+                return;
+            }
+            showUnpackInfo(
+                brls::getStr("cloud/settings/backup_title"),
+                brls::getStr("cloud/settings/backup_export_done",
+                             result.path) +
+                    "\n" + brls::getStr("cloud/settings/backup_warn"));
+        }));
+
+    general->addView(divider());
+    general->addView(new ActionRow(
+        "cloud/settings/backup_import"_i18n, "",
+        [alive = this->alive] {
+            brls::Application::pushActivity(new LocalFilePickerPage(
+                [alive](const std::vector<std::string>& paths) {
+                    if (paths.empty()) return;
+                    const std::string path = paths[0];
+                    brls::Dialog* dialog = new brls::Dialog(
+                        "cloud/settings/backup_import_confirm"_i18n);
+                    dialog->addButton("cloud/files/action/cancel"_i18n,
+                                      [] {});
+                    dialog->addButton(
+                        "cloud/settings/backup_import_action"_i18n,
+                        [path, alive] {
+                            cpr::async([path, alive] {
+                                const ConfigBackupResult result =
+                                    importConfigBackup(path);
+                                brls::sync([alive, result] {
+                                    if (!*alive) return;
+                                    if (result.ok)
+                                        showUnpackInfo(
+                                            brls::getStr(
+                                                "cloud/settings/backup_title"),
+                                            brls::getStr(
+                                                "cloud/settings/"
+                                                "backup_import_done",
+                                                result.path));
+                                    else
+                                        showUnpackInfo(
+                                            brls::getStr(
+                                                "cloud/settings/backup_title"),
+                                            backupErrorText(result.error));
+                                });
+                            });
+                        });
+                    dialog->open();
+                },
+                configBackupDirectory(), "", "", true));
+        }));
+
+    content->addView(general);
 
     // --- Diagnostics --------------------------------------------------------
     content->addView(sectionLabel("cloud/settings/section_diagnostics"_i18n));

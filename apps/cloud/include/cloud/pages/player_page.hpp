@@ -67,6 +67,20 @@ private:
     /// Switches to the next playlist entry and starts it. Returns false when
     /// the current file is the last one.
     bool playNext();
+    /// True when another entry follows (wrapping counts in "loop all").
+    bool hasNextEntry() const;
+    /// Starts the next entry, wrapping in "loop all" mode.
+    bool playNextEntry();
+    /// Re-reads the season / episode of the entry in `playlistIndex`.
+    void updateEpisodeInfo();
+    /// "第 3 集" / "第 1 季 第 3 集", empty when the queue has no episode keys.
+    std::string episodeLabel() const;
+    /// END_OF_FILE: floating "即将播放" card with a 10 second countdown.
+    void startNextCountdown();
+    /// Hides the card and stops the countdown (B, or a new entry started).
+    void cancelNextCountdown();
+    /// One second of the countdown; plays the next entry when it reaches zero.
+    void tickNextCountdown();
     /// L / R: moves through the playlist, wrapping only in "loop all" mode.
     void playNextManual();
     void playPreviousManual();
@@ -198,6 +212,21 @@ private:
     /// "显示底部提示栏" in Settings: hides the persistent key hint under the
     /// video / at the bottom of the audio stage.
     bool showKeyHint = true;
+    /// "自动播放下一集" in Settings: off restores the old end-of-file behaviour
+    /// (loop / back to the list) without a countdown.
+    bool autoplayNext = true;
+    /// True when the directory was recognised as an ordered episode queue.
+    bool episodeQueue = false;
+    /// Season / episode of the entry in `playlistIndex`, 0 when unknown.
+    int episodeSeason = 0;
+    int episodeNumber = 0;
+    /// End-of-file countdown: seconds left, the running timer and the card.
+    int nextCountdown = 0;
+    size_t nextTimer = 0;
+    bool waitingNext = false;
+    brls::Box* nextPanel = nullptr;
+    brls::Label* nextNameLabel = nullptr;
+    brls::Label* nextCountLabel = nullptr;
 
     std::vector<VideoStream> streams;
     int streamIndex = -1;

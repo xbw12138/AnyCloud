@@ -552,10 +552,10 @@ namespace {
 /// Drives whose CDN links support byte ranges are worth opening several
 /// connections for. Everything else keeps the plain single stream.
 bool supportsRangeDownload(const std::string& url) {
-    // The SMB bridge serves 206 for byte ranges, so SMB files benefit from the
-    // same parallel connections as the cloud drives: one SMB2 stream is bound
-    // to roughly 10 MB/s on the console's Wi-Fi, four streams add up.
-    if (url.rfind("http://127.0.0.1:", 0) == 0) return true;
+    // The SMB bridge does answer byte ranges, but every extra connection means
+    // another concurrent smb2_init_context(): libsmb2's allocator is global and
+    // not thread safe, and four parallel streams corrupted the heap within ten
+    // seconds of playback. SMB therefore stays on the single stream.
     return url.find("quark.cn") != std::string::npos ||
            url.find("baidupcs.com") != std::string::npos ||
            url.find("pcs.baidu.com") != std::string::npos;
@@ -570,26 +570,27 @@ RangeResult downloadRanges(
     const std::function<bool()>& cancelled) {
     RangeResult result;
     if (!supportsRangeDownload(url)) return result;
-    const bool baidu = url.find("baidu") != std::string::npos;
     uint64_t total = 0;
     if (!probeRanges(url, headerBlock, &total) || total < kRangeMinTotal)
         return result;  // caller falls back to one stream
 
-    result.attempted = true;
-    result.total = total;
-
     // One handle, preallocated to the full size; the connections then only
     // overwrite their own byte ranges. Reusing the very same handle avoids
-    // reopening (and re-locking) the file for every connection.
+    // reopening (and re-locking) the file for every connection. Until the
+    // reservation succeeds this is not a range download yet, so the result
+    // stays "not attempted" and the caller keeps its single-stream fallback.
     FILE* file = fopen(path.c_str(), "wb");
-    if (!file) return result;  // fall back to the single stream
+    if (!file) return RangeResult{};
     setvbuf(file, nullptr, _IONBF, 0);
     bool reserved = fseeko(file, (off_t)(total - 1), SEEK_SET) == 0 &&
                     fputc(0, file) != EOF && fflush(file) == 0;
     if (!reserved) {
         fclose(file);
-        return result;  // fall back to the single stream
+        return RangeResult{};
     }
+
+    result.attempted = true;
+    result.total = total;
 
     std::atomic<uint64_t> received{0};
     std::atomic<bool> abort{false};
@@ -635,9 +636,13 @@ RangeResult downloadRanges(
         }
     }
     if (firstError) {
-        // Baidu sometimes refuses one of the parallel connections; retry the
-        // whole file as a single stream rather than failing the task.
-        if (baidu) return RangeResult{};
+        // One refused/failed connection should not fail the whole task: retry
+        // the file as a single stream. Destination write errors are the
+        // exception, a plain download would hit the same card problem.
+        const bool cardError =
+            firstError->find("destination file") != std::string::npos ||
+            firstError->find("write failed") != std::string::npos;
+        if (!cardError) return RangeResult{};
         result.error = *firstError;
         return result;
     }

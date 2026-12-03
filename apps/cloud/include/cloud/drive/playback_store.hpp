@@ -27,6 +27,9 @@ public:
     /// close to the end are dropped (there is nothing worth resuming).
     void update(const std::string& id, double seconds, double duration);
 
+    /// Re-reads positions.json after a config import replaced it.
+    void reload();
+
 private:
     PlaybackStore();
 

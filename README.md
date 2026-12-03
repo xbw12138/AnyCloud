@@ -131,12 +131,23 @@ cmake/NXKitApp.cmake 应用打包宏（Switch 下生成 NACP + NRO）
 ## 版本与发布
 
 - 版本号在根 [CMakeLists.txt](CMakeLists.txt) 的 `VERSION_MAJOR/MINOR/REVISION`
-- 当前版本 `2.0.5`：新增设置中心、Switch 风格开机动画、系统状态栏、启动公告与使用统计；错误日志增强
+- 当前版本 `2.1.0`：SD 卡 HTTP 共享与手机遥控器、配置备份、播放结束自动连播、剧集自然排序
 - 发布包上传到自建商店 `https://ecfun.cc`（`POST /api/v1/admin/apps/cloud/versions`，form 字段 `file` / `version` / `changelog`）；应用内「检查更新」读取同一接口的 `latest_version`
 - 商店详情里的功能介绍通过 `PUT /api/v1/admin/apps/cloud` 的 `description` 字段维护
 - GitHub Release 以版本号作 tag（如 `1.8.0`）并附上 `cloud.nro`；Homebrew App Store 上架后会按 Release 自动抓取新版本，无需重复提交表单
 
 ## 更新日志
+
+### 2.1.0
+
+- 新增 **SD 卡 HTTP 共享**：手机 / 电脑同局域网打开 `http://<Switch IP>:18080`
+  即可浏览、播放、下载与上传卡内文件，支持 4 位 PIN 与带 PIN 的二维码
+- 新增网页 **手机遥控器**（`/remote`）、**相册**（`/photos`）与 **推送播放**（`/push`）
+- 新增 **配置备份**：导出 / 导入账号、设置与播放记录，导入前自动备份当前配置
+- 新增 **播放结束自动连播**（10 秒倒计时，A 立即播放 / B 取消，可在设置关闭）
+- 剧集按自然顺序排列并显示 SxxExx 集数标签
+- 新增播放链路崩溃黑匣子；修复传输页删除任务后焦点崩溃、播放器退出后定时器残留崩溃
+- 设置页重新分组，检查更新与配置备份并入「通用」
 
 ### 2.0.5
 

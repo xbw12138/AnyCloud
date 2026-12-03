@@ -28,6 +28,7 @@
 #include <borealis/core/thread.hpp>
 #include <borealis/core/time.hpp>
 #include <borealis/core/util.hpp>
+#include <borealis/core/virtual_pad.hpp>
 #include <borealis/views/bottom_bar.hpp>
 #include <borealis/views/button.hpp>
 #include <borealis/views/cells/cell_bool.hpp>
@@ -253,6 +254,10 @@ void Application::processInput()
         for (int i = 0; i < ControllerButton::_BUTTON_MAX; i++)
             controllerState.buttons[i] = swapKeys[i];
     }
+
+    // Buttons injected by the LAN share remote (virtual_pad.hpp). Applied after
+    // the swap so a virtual A is always the semantic A button.
+    VirtualPad::apply(&controllerState);
 
     std::vector<TouchState> touchState;
     for (auto& i : rawTouch)

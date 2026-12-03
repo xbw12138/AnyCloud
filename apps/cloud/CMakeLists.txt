@@ -142,6 +142,10 @@ endif()
 # the localhost bridge that hands files to mpv / curl.
 list(APPEND CLOUD_LIBS smb2)
 
+# Share address QR in Settings: the generator is exported globally by the
+# core library target.
+list(APPEND CLOUD_LIBS qrcode)
+
 nxkit_add_app(cloud
         TITLEID "0x010FF000FFFF0102"
         AUTHOR "xbw12138"
@@ -177,6 +181,7 @@ nxkit_add_app(cloud
         source/pages/screenshot_page.cpp
         source/pages/profile_page.cpp
         source/pages/settings_page.cpp
+        source/pages/tv_page.cpp
         source/pages/error_log_page.cpp
         source/pages/http_log_page.cpp
         source/pages/info_page.cpp
@@ -188,18 +193,24 @@ nxkit_add_app(cloud
         source/ui/status_bar.cpp
         source/ui/now_playing_overlay.cpp
         source/ui/popup.cpp
+        source/ui/qr_view.cpp
         source/util/audio_name.cpp
         source/util/announcement.cpp
         source/util/analytics.cpp
         source/util/archive_extract.cpp
         source/util/book_text.cpp
+        source/util/config_backup.cpp
         source/util/crypto.cpp
         source/util/error_log.cpp
         source/util/file_upload.cpp
         source/util/hls_relay.cpp
         source/util/http_headers.cpp
+        source/util/iptv_source.cpp
+        source/util/media_order.cpp
         source/util/range_relay.cpp
+        source/util/sd_share.cpp
         source/util/text_encoding.cpp
+        source/util/trace_log.cpp
         source/util/gbk_table.cpp
         source/util/zip_extract.cpp
         ${CLOUD_PDF_SOURCES}

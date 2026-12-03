@@ -30,6 +30,9 @@ public:
     /// Drops every entry.
     void clear();
 
+    /// Re-reads recent.json after a config import replaced it.
+    void reload();
+
 private:
     RecentStore();
 

@@ -39,6 +39,7 @@
 #include "cloud/pages/player_page.hpp"
 #include "cloud/ui/cloud_empty_view.hpp"
 #include "cloud/ui/popup.hpp"
+#include "cloud/util/media_order.hpp"
 #include "nxkit/http_client.hpp"
 #include "nxkit/http_log.hpp"
 #include "nxkit/paths.hpp"
@@ -1938,6 +1939,13 @@ void FileListPage::openItem(size_t index) {
             if (playlist.empty()) {
                 playlist.push_back(file);
                 start = 0;
+            } else {
+                // Episode order, not the listing order: "S01E10" must not land
+                // before "S01E02".
+                const PlaylistOrder order =
+                    orderPlaylist(playlist, playlist[start].id);
+                start = order.index;
+                logPlaylistOrder("file_list", playlist, order.episodes);
             }
             brls::Application::pushActivity(new brls::Activity(
                 new PlayerPage(drive, std::move(playlist), start, false)));

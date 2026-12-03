@@ -24,6 +24,7 @@
 #include <switch.h>
 #endif
 
+#include "cloud/util/trace_log.hpp"
 #include "nxkit/config.hpp"
 #include "nxkit/http_client.hpp"
 #include "nxkit/paths.hpp"
@@ -65,6 +66,21 @@ std::string timestamp() {
     char buf[32];
     strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tmv);
     return buf;
+}
+
+/// Last `maxBytes` of a file, used to recover the breadcrumb ring that was
+/// flushed by the session that died before it could flush again.
+std::string tailFile(const std::string& path, size_t maxBytes) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return std::string();
+    in.seekg(0, std::ios::end);
+    const std::streamoff size = in.tellg();
+    if (size <= 0) return std::string();
+    const std::streamoff start =
+        size > (std::streamoff)maxBytes ? size - (std::streamoff)maxBytes : 0;
+    in.seekg(start);
+    return std::string((std::istreambuf_iterator<char>(in)),
+                       std::istreambuf_iterator<char>());
 }
 
 /// One line, no control characters, bounded length.
@@ -266,11 +282,17 @@ void ErrorLog::beginSession(const std::string& version) {
 }
 
 void ErrorLog::endSession() {
+    TraceLog::instance().flush("exit");
     unlink((errorDirectory() + kPendingFile).c_str());
 }
 
-void ErrorLog::write(const std::string& message) {    const std::string line = cleanLine(message);
+void ErrorLog::write(const std::string& message) {
+    const std::string line = cleanLine(message);
     if (line.empty()) return;
+
+    // An error is exactly the moment the breadcrumb ring is worth writing:
+    // the app may die before the next flush point.
+    TraceLog::instance().add("[error] " + line);
 
     static std::mutex mutex;
     std::lock_guard<std::mutex> lock(mutex);
@@ -294,6 +316,7 @@ void ErrorLog::write(const std::string& message) {    const std::string line = c
         std::ofstream out(path, std::ios::binary | std::ios::trunc);
         if (out) out << content;
     }
+    TraceLog::instance().flush("error");
 }
 
 void ErrorLog::writeScrubbed(const std::string& message) {
@@ -335,6 +358,19 @@ std::string ErrorLog::reportText(const std::string& version) const {
         report << "(no error lines)\n";
     else
         report << log;
+
+    report << "\n---- player trace (last events) ----\n";
+    const std::string trace = TraceLog::instance().tail(120);
+    report << (trace.empty() ? "(none)\n" : trace);
+    if (this->crashed) {
+        // The ring belongs to this session; after a hard crash only the file
+        // the previous session flushed can still explain what happened.
+        const std::string persisted =
+            tailFile(nxkit::dataPath("player_trace.log"), 8 * 1024);
+        if (!persisted.empty())
+            report << "---- player trace (previous session) ----\n"
+                   << persisted;
+    }
 
     // Native crashes never reach our own log; the system report is the only
     // trace. Attach it only when the previous session really died, otherwise

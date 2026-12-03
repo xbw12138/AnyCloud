@@ -17,6 +17,8 @@
 #include "cloud/main_activity.hpp"
 #include "cloud/pages/login_page.hpp"
 #include "cloud/util/error_log.hpp"
+#include "cloud/util/sd_share.hpp"
+#include "cloud/util/trace_log.hpp"
 #include "nxkit/app.hpp"
 #include "nxkit/config.hpp"
 
@@ -74,6 +76,7 @@ int main(int argc, char** argv) {
             reason += ": unknown exception";
         }
         cloud::ErrorLog::instance().write(reason);
+        cloud::TraceLog::instance().flush("terminate");
         std::abort();
     });
 
@@ -133,6 +136,14 @@ int main(int argc, char** argv) {
 #endif
         cloud::ErrorLog::instance().beginSession(NXKIT_APP_VERSION);
         cloud::DriveManager::instance().init();
+        {
+            // Close the LAN sockets while the platform is still alive: leaving
+            // accept()/recv() blocked makes libnx's socketExit hang and the
+            // console stops at a black screen after quitting.
+            brls::Application::getExitEvent()->subscribe([] {
+                cloud::SdShare::instance().stop();
+            });
+        }
         {
             // Breadcrumb: how many providers loaded and which one is active.
             // Provider ids only, no account data.

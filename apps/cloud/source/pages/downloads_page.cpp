@@ -22,6 +22,7 @@
 #include "cloud/pages/player_page.hpp"
 #include "cloud/pages/text_reader.hpp"
 #include "cloud/ui/popup.hpp"
+#include "cloud/util/media_order.hpp"
 #include "cloud/util/zip_extract.hpp"
 #include "cpr/async.h"
 #include "nxkit/ui/auto_tab_frame.hpp"
@@ -726,6 +727,23 @@ void DownloadPage::rebuild() {
     for (const Row& row : this->rows)
         if (row.card && row.card->isFocused()) focusedId = row.id;
 
+    // Deleting the focused row would leave Application::currentFocus pointing
+    // at freed memory: this borealis build's giveFocus(nullptr) is a no-op, so
+    // the pointer is never cleared and the next focus change or draw follows a
+    // stale vtable. Hand focus to the tab item, which outlives the list.
+    bool focusInList = false;
+    for (brls::View* view = brls::Application::getCurrentFocus(); view;
+         view = view->getParent()) {
+        if (view == this->listBox) {
+            focusInList = true;
+            break;
+        }
+    }
+    if (focusInList) {
+        if (brls::View* tab = this->activeTabItem())
+            brls::Application::giveFocus(tab);
+    }
+
     this->listBox->clearViews();
     this->rows.clear();
     this->activeSummary = nullptr;
@@ -1224,6 +1242,12 @@ void DownloadPage::playLocal(const DownloadTask& task, bool audio) {
     if (playlist.empty()) {
         playlist.push_back(localFileFor(task));
         start = 0;
+    } else if (!audio) {
+        // Same episode ordering as the file list, so downloaded series play in
+        // order too.
+        const PlaylistOrder order = orderPlaylist(playlist, playlist[start].id);
+        start = order.index;
+        logPlaylistOrder("downloads", playlist, order.episodes);
     }
 
     brls::Application::pushActivity(new brls::Activity(
