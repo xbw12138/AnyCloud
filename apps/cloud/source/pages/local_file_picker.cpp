@@ -14,6 +14,8 @@
 #include <memory>
 #include <vector>
 
+#include "cloud/util/partial_download.hpp"
+
 using namespace brls::literals;
 
 namespace cloud {
@@ -392,6 +394,7 @@ void LocalFilePickerPage::load(const std::string& rawPath) {
         while (dirent* entry = readdir(handle)) {
             std::string name = entry->d_name;
             if (name == "." || name == "..") continue;
+            if (isPartialDownloadName(name)) continue;
             std::string full = joinPath(path, name);
             bool directory = entry->d_type == DT_DIR;
             struct stat info;

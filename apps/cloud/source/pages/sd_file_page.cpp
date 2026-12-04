@@ -19,6 +19,7 @@
 
 #include "cloud/pages/local_dir_page.hpp"
 #include "cloud/ui/popup.hpp"
+#include "cloud/util/partial_download.hpp"
 #include "cloud/util/unpack_flow.hpp"
 #include "cpr/async.h"
 
@@ -453,6 +454,7 @@ void SdFilePage::load(const std::string& rawPath) {
         while (dirent* entry = readdir(handle)) {
             std::string name = entry->d_name;
             if (name == "." || name == "..") continue;
+            if (isPartialDownloadName(name)) continue;
             const std::string full = joinPath(path, name);
             struct stat info;
             bool directory = entry->d_type == DT_DIR;

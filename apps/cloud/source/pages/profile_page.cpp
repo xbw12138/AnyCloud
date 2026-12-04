@@ -6,6 +6,7 @@
 
 #include <algorithm>
 
+#include <borealis/core/touch/tap_gesture.hpp>
 #include <cpr/async.h>
 
 #include "cloud/drive/drive_manager.hpp"
@@ -236,6 +237,9 @@ public:
                                  if (this->callback) this->callback();
                                  return true;
                              });
+        // Controller actions and touch are dispatched separately, so the row
+        // needs a tap recognizer before a finger tap can fire the same action.
+        this->addGestureRecognizer(new brls::TapGestureRecognizer(this));
         this->refreshStyle();
     }
 
@@ -376,6 +380,8 @@ void ProfilePage::build() {
         this->openProviderMenu();
         return true;
     });
+    this->switchButton->addGestureRecognizer(
+        new brls::TapGestureRecognizer(this->switchButton));
     headerRow->addView(this->switchButton);
 
     card->addView(headerRow);

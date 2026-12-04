@@ -7,6 +7,7 @@
 #include <cpr/async.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -27,6 +28,7 @@
 #include <borealis/core/thread.hpp>
 #include <nlohmann/json.hpp>
 
+#include "cloud/drive/drive_manager.hpp"
 #include "cloud/util/error_log.hpp"
 #include "nxkit/http_client.hpp"
 #include "nxkit/paths.hpp"
@@ -295,6 +297,82 @@ private:
 };
 
 // -----------------------------------------------------------------------------
+// Resume state
+// -----------------------------------------------------------------------------
+
+// A download writes into "<name>.part" and is renamed only when every byte of
+// it has arrived, so a half finished file never looks complete in the browser.
+// The part file is preallocated to the full size, which means its size says
+// nothing about what is really on the card: a small json next to it records how
+// many bytes each ranged connection has stored, so an interrupted transfer
+// continues from there instead of starting over.
+
+std::string partPathFor(const std::string& dest) { return dest + ".part"; }
+std::string resumePathFor(const std::string& dest) { return dest + ".part.json"; }
+
+bool hasResumePart(const std::string& dest) {
+    return !dest.empty() && pathExists(partPathFor(dest));
+}
+
+struct ResumeInfo {
+    uint64_t total = 0;
+    std::vector<uint64_t> segments;
+};
+
+ResumeInfo loadResumeInfo(const std::string& dest) {
+    ResumeInfo info;
+    std::ifstream in(resumePathFor(dest));
+    if (!in) return info;
+    nlohmann::json root = nlohmann::json::parse(in, nullptr, false);
+    if (root.is_discarded() || !root.is_object()) return info;
+    info.total = root.value("total", (uint64_t)0);
+    if (root.contains("segments") && root["segments"].is_array())
+        for (const auto& item : root["segments"])
+            info.segments.push_back(item.is_number() ? item.get<uint64_t>() : 0);
+    return info;
+}
+
+void saveResumeInfo(const std::string& dest, uint64_t total,
+                    const std::vector<uint64_t>& segments) {
+    const std::string path = resumePathFor(dest);
+    const std::string temp = path + ".tmp";
+    nlohmann::json root;
+    root["total"] = total;
+    root["segments"] = segments;
+    {
+        std::ofstream out(temp, std::ios::trunc);
+        if (!out) return;
+        out << root.dump();
+        out.flush();
+        if (!out) return;
+    }
+    // FatFs refuses rename onto an existing name.
+    unlink(path.c_str());
+    rename(temp.c_str(), path.c_str());
+}
+
+/// Removes the state only: used once the part file has been renamed.
+void dropResumeInfo(const std::string& dest) {
+    unlink(resumePathFor(dest).c_str());
+}
+
+/// Discards both the state and the partial data.
+void dropPartialDownload(const std::string& dest) {
+    if (dest.empty()) return;
+    unlink(partPathFor(dest).c_str());
+    unlink(resumePathFor(dest).c_str());
+}
+
+bool commitPart(const std::string& dest) {
+    const std::string part = partPathFor(dest);
+    if (fileSize(part) == 0) return false;
+    unlink(dest.c_str());
+    if (rename(part.c_str(), dest.c_str()) != 0) return false;
+    dropResumeInfo(dest);
+    return true;
+}
+
+// -----------------------------------------------------------------------------
 // Parallel range download
 // -----------------------------------------------------------------------------
 
@@ -306,6 +384,10 @@ private:
 constexpr int kRangeConnections = 4;
 constexpr uint64_t kRangeMinTotal = 32ull * 1024 * 1024;
 constexpr size_t kRangeChunkSize = 1024 * 1024;
+/// Retries per connection, each one asking only for the bytes still missing.
+constexpr int kSegmentAttempts = 4;
+/// Whole passes over the file; a later pass resumes what the first one stored.
+constexpr int kRangePasses = 2;
 
 struct RangeResult {
     /// False when the server does not support ranges or the file is small:
@@ -313,6 +395,8 @@ struct RangeResult {
     bool attempted = false;
     bool ok = false;
     uint64_t total = 0;
+    /// Bytes actually on the card after the attempt.
+    uint64_t stored = 0;
     std::string error;
 };
 
@@ -361,8 +445,15 @@ struct RangeContext {
     uint64_t total = 0;
     std::atomic<uint64_t>* received = nullptr;
     std::atomic<bool>* abort = nullptr;
+    /// Absolute offset of this connection's first byte inside its own segment,
+    /// so the resume file always sees "segment start + flushed".
+    uint64_t segmentBase = 0;
+    /// Bytes of this segment stored so far; shared with the resume writer.
+    std::atomic<uint64_t>* segmentStored = nullptr;
     const std::function<bool()>* cancelled = nullptr;
     const std::function<void(uint64_t, uint64_t)>* report = nullptr;
+    /// Throttled resume-state writer, called from the progress callback.
+    const std::function<void()>* persist = nullptr;
     std::chrono::steady_clock::time_point lastReport;
 };
 
@@ -380,6 +471,9 @@ bool flushRange(RangeContext* ctx) {
         return false;
     }
     ctx->flushed += size;
+    if (ctx->segmentStored)
+        ctx->segmentStored->store(ctx->segmentBase + ctx->flushed,
+                                  std::memory_order_relaxed);
     ctx->pending.clear();
     return true;
 }
@@ -421,8 +515,12 @@ int rangeProgress(void* userdata, curl_off_t, curl_off_t, curl_off_t,
     auto now = std::chrono::steady_clock::now();
     if (now - ctx->lastReport >= std::chrono::milliseconds(200)) {
         ctx->lastReport = now;
-        (*ctx->report)(ctx->received->load(std::memory_order_relaxed),
-                       ctx->total);
+        // A retried connection may have counted bytes it then failed to store,
+        // so never report more than the file holds.
+        (*ctx->report)(
+            std::min(ctx->received->load(std::memory_order_relaxed), ctx->total),
+            ctx->total);
+        if (ctx->persist) (*ctx->persist)();
     }
     return 0;
 }
@@ -461,13 +559,18 @@ size_t rangeDiscard(char*, size_t size, size_t nmemb, void*) {
 }
 
 /// One byte range request: returns empty on success, else a short reason.
+/// `stored` receives the bytes this call managed to put on the card, also when
+/// it fails part way, so the caller can retry only the remainder.
 std::string runRange(const std::string& url, const std::string& headerBlock,
                      FILE* file, std::mutex* fileMutex, uint64_t start,
                      uint64_t length, uint64_t total,
                      std::atomic<uint64_t>* received,
                      std::atomic<bool>* abort,
                      const std::function<bool()>& cancelled,
-                     const std::function<void(uint64_t, uint64_t)>& report) {
+                     const std::function<void(uint64_t, uint64_t)>& report,
+                     uint64_t* stored,
+                     std::atomic<uint64_t>* segmentStored, uint64_t segmentBase,
+                     const std::function<void()>* persist) {
     RangeContext ctx;
     ctx.file = file;
     ctx.fileMutex = fileMutex;
@@ -476,6 +579,9 @@ std::string runRange(const std::string& url, const std::string& headerBlock,
     ctx.total = total;
     ctx.received = received;
     ctx.abort = abort;
+    ctx.segmentBase = segmentBase;
+    ctx.segmentStored = segmentStored;
+    ctx.persist = persist;
     ctx.cancelled = &cancelled;
     ctx.report = &report;
     ctx.lastReport = std::chrono::steady_clock::now();
@@ -505,8 +611,9 @@ std::string runRange(const std::string& url, const std::string& headerBlock,
     curl_slist_free_all(list);
     curl_easy_cleanup(curl);
 
-    bool stored = flushRange(&ctx) && ctx.flushed == length;
-    if (!stored)
+    bool complete = flushRange(&ctx) && ctx.flushed == length;
+    if (stored) *stored = ctx.flushed;
+    if (!complete)
         return ctx.error.empty() ? "incomplete range download" : ctx.error;
     if (rc != CURLE_OK)
         return std::string("range failed: ") + curl_easy_strerror(rc);
@@ -549,16 +656,38 @@ bool probeRanges(const std::string& url, const std::string& headerBlock,
 
 namespace {
 
-/// Drives whose CDN links support byte ranges are worth opening several
-/// connections for. Everything else keeps the plain single stream.
-bool supportsRangeDownload(const std::string& url) {
+/// Host part of a url, safe to write to a log: the signed query is dropped.
+std::string urlHost(const std::string& url) {
+    const size_t scheme = url.find("://");
+    const size_t start = scheme == std::string::npos ? 0 : scheme + 3;
+    size_t end = url.find_first_of("/?#", start);
+    if (end == std::string::npos) end = url.size();
+    return url.substr(start, end - start);
+}
+
+/// Transfers pick their path silently; the decisions are mirrored into a small
+/// log so a report about speed or restarts can be traced to one of them.
+void downloadLog(const std::string& line) {
+    const std::string path = nxkit::dataPath("download.log");
+    FILE* file = fopen(path.c_str(), "a");
+    if (!file) return;
+    fprintf(file, "%s\n", line.c_str());
+    fclose(file);
+}
+
+/// Drives whose CDN links reliably answer byte ranges with several parallel
+/// connections. Every other host is still probed at run time and served by a
+/// single ranged connection, which keeps resume working there too.
+int preferredConnections(const std::string& url) {
     // The SMB bridge does answer byte ranges, but every extra connection means
     // another concurrent smb2_init_context(): libsmb2's allocator is global and
     // not thread safe, and four parallel streams corrupted the heap within ten
-    // seconds of playback. SMB therefore stays on the single stream.
-    return url.find("quark.cn") != std::string::npos ||
-           url.find("baidupcs.com") != std::string::npos ||
-           url.find("pcs.baidu.com") != std::string::npos;
+    // seconds of playback. SMB therefore stays on one connection.
+    if (url.find("quark.cn") != std::string::npos ||
+        url.find("baidupcs.com") != std::string::npos ||
+        url.find("pcs.baidu.com") != std::string::npos)
+        return 4;
+    return 1;
 }
 
 }  // namespace
@@ -567,52 +696,140 @@ RangeResult downloadRanges(
     const std::string& url, const std::string& headerBlock,
     const std::string& path,
     const std::function<void(uint64_t, uint64_t)>& report,
-    const std::function<bool()>& cancelled) {
+    const std::function<bool()>& cancelled, int connections) {
     RangeResult result;
-    if (!supportsRangeDownload(url)) return result;
+    if (connections < 1) connections = 1;
     uint64_t total = 0;
-    if (!probeRanges(url, headerBlock, &total) || total < kRangeMinTotal)
+    if (!probeRanges(url, headerBlock, &total) || total < kRangeMinTotal) {
+        downloadLog("probe-failed host=" + urlHost(url) +
+                    " total=" + std::to_string(total));
         return result;  // caller falls back to one stream
+    }
+
+    const std::string part = partPathFor(path);
+    // Resume only when the state and the part file belong together: same
+    // total size, same connection count, and the preallocated part still there.
+    std::vector<uint64_t> segments((size_t)connections, 0);
+    bool resuming = false;
+    {
+        const ResumeInfo info = loadResumeInfo(path);
+        if (info.total == total &&
+            info.segments.size() == (size_t)connections &&
+            fileSize(part) == total) {
+            segments = info.segments;
+            resuming = true;
+        }
+    }
+    downloadLog("range host=" + urlHost(url) + " total=" +
+                std::to_string(total) +
+                " conn=" + std::to_string(connections) +
+                " part=" + std::to_string(fileSize(part)) +
+                " state=" + std::to_string(fileSize(resumePathFor(path))) +
+                " resume=" + std::to_string(resuming));
 
     // One handle, preallocated to the full size; the connections then only
     // overwrite their own byte ranges. Reusing the very same handle avoids
     // reopening (and re-locking) the file for every connection. Until the
     // reservation succeeds this is not a range download yet, so the result
     // stays "not attempted" and the caller keeps its single-stream fallback.
-    FILE* file = fopen(path.c_str(), "wb");
+    FILE* file = fopen(part.c_str(), resuming ? "r+b" : "w+b");
     if (!file) return RangeResult{};
     setvbuf(file, nullptr, _IONBF, 0);
-    bool reserved = fseeko(file, (off_t)(total - 1), SEEK_SET) == 0 &&
-                    fputc(0, file) != EOF && fflush(file) == 0;
-    if (!reserved) {
-        fclose(file);
-        return RangeResult{};
+    if (!resuming) {
+        bool reserved = fseeko(file, (off_t)(total - 1), SEEK_SET) == 0 &&
+                        fputc(0, file) != EOF && fflush(file) == 0;
+        if (!reserved) {
+            fclose(file);
+            return RangeResult{};
+        }
     }
 
     result.attempted = true;
     result.total = total;
 
+    std::unique_ptr<std::atomic<uint64_t>[]> stored(
+        new std::atomic<uint64_t>[(size_t)connections]);
     std::atomic<uint64_t> received{0};
+    for (int i = 0; i < connections; i++) {
+        stored[(size_t)i].store(segments[(size_t)i]);
+        received.fetch_add(segments[(size_t)i], std::memory_order_relaxed);
+    }
     std::atomic<bool> abort{false};
     std::mutex fileMutex;
-    uint64_t chunk = total / (uint64_t)kRangeConnections;
-    report(0, total);
+    std::mutex stateMutex;
+    auto lastSave = std::chrono::steady_clock::now();
+
+    auto persist = [&](bool force) {
+        std::unique_lock<std::mutex> lock(stateMutex, std::try_to_lock);
+        if (!lock.owns_lock()) return;
+        const auto now = std::chrono::steady_clock::now();
+        if (!force && now - lastSave < std::chrono::seconds(1)) return;
+        lastSave = now;
+        std::vector<uint64_t> snapshot((size_t)connections);
+        for (int i = 0; i < connections; i++)
+            snapshot[(size_t)i] = stored[(size_t)i].load();
+        saveResumeInfo(path, total, snapshot);
+    };
+    std::function<void()> persistThrottled = [&persist] { persist(false); };
+
+    uint64_t chunk = total / (uint64_t)connections;
+    report(received.load(std::memory_order_relaxed), total);
 
     std::vector<std::thread> threads;
-    std::vector<std::string> errors((size_t)kRangeConnections);
-    threads.reserve((size_t)kRangeConnections);
-    for (int i = 0; i < kRangeConnections; i++) {
+    std::vector<std::string> errors((size_t)connections);
+    threads.reserve((size_t)connections);
+    for (int i = 0; i < connections; i++) {
         uint64_t start = chunk * (uint64_t)i;
         uint64_t length =
-            i == kRangeConnections - 1 ? total - start : chunk;
+            i == connections - 1 ? total - start : chunk;
         threads.emplace_back([&, i, start, length] {
-            errors[(size_t)i] =
-                runRange(url, headerBlock, file, &fileMutex, start, length,
-                         total, &received, &abort, cancelled, report);
-            if (!errors[(size_t)i].empty()) abort.store(true);
+            uint64_t done = std::min(stored[(size_t)i].load(), length);
+            for (int attempt = 0; attempt < kSegmentAttempts && done < length;
+                 attempt++) {
+                if (abort.load() || cancelled()) return;
+                uint64_t written = 0;
+                std::string error =
+                    runRange(url, headerBlock, file, &fileMutex, start + done,
+                             length - done, total, &received, &abort, cancelled,
+                             report, &written, &stored[(size_t)i], done,
+                             &persistThrottled);
+                done += written;
+                if (error.empty()) {
+                    errors[(size_t)i].clear();
+                    break;
+                }
+                errors[(size_t)i] = error;
+                downloadLog("seg " + std::to_string(i) + " off=" +
+                            std::to_string(start + done - written) + " need=" +
+                            std::to_string(length - done) + " got=" +
+                            std::to_string(written) + " err=" + error);
+                // A broken destination or an expired url will not get better by
+                // asking again: stop the other connections too.
+                const bool cardError =
+                    error.find("write failed") != std::string::npos ||
+                    error.find("destination file") != std::string::npos;
+                const bool refused =
+                    error.compare(0, 11, "range http ") == 0 &&
+                    error.size() > 11 && (error[11] == '4' || error[11] == '5');
+                if (cardError || refused) {
+                    abort.store(true);
+                    return;
+                }
+                if (cancelled()) return;
+                // Back off a little so a flaky CDN gets a fresh connection
+                // instead of a hot retry loop.
+                std::this_thread::sleep_for(
+                    std::chrono::milliseconds(400 * (attempt + 1)));
+            }
+            if (done >= length) {
+                errors[(size_t)i].clear();
+            } else if (errors[(size_t)i].empty()) {
+                errors[(size_t)i] = "incomplete range download";
+            }
         });
     }
     for (auto& thread : threads) thread.join();
+    persist(true);
     bool flushed = fflush(file) == 0;
     fclose(file);
     if (!flushed) {
@@ -620,30 +837,31 @@ RangeResult downloadRanges(
         return result;
     }
 
-    if (cancelled()) {
-        result.error = "cancelled";
-        return result;
-    }
-    // Prefer a real failure over the "incomplete range" that the other
-    // connections report after being aborted.
+    // A connection is only done once its whole segment is on the card. The
+    // part file stays either way: the next pass — or the next session — only
+    // asks for the bytes still missing. This runs before the cancel check so a
+    // stopped transfer still reports what it stored, which is what decides
+    // whether the part file is worth keeping.
+    bool complete = true;
     const std::string* firstError = nullptr;
-    for (const auto& error : errors) {
-        if (error.empty()) continue;
-        if (!firstError) firstError = &error;
-        if (error.find("incomplete range") == std::string::npos) {
-            firstError = &error;
-            break;
-        }
+    for (int i = 0; i < connections; i++) {
+        uint64_t start = chunk * (uint64_t)i;
+        uint64_t length = i == connections - 1 ? total - start : chunk;
+        const uint64_t have = std::min(stored[(size_t)i].load(), length);
+        result.stored += have;
+        if (have < length) complete = false;
+        if (!firstError && !errors[(size_t)i].empty())
+            firstError = &errors[(size_t)i];
     }
-    if (firstError) {
-        // One refused/failed connection should not fail the whole task: retry
-        // the file as a single stream. Destination write errors are the
-        // exception, a plain download would hit the same card problem.
-        const bool cardError =
-            firstError->find("destination file") != std::string::npos ||
-            firstError->find("write failed") != std::string::npos;
-        if (!cardError) return RangeResult{};
-        result.error = *firstError;
+    downloadLog("range-end host=" + urlHost(url) + " stored=" +
+                std::to_string(result.stored) + "/" + std::to_string(total) +
+                " err=" + (firstError ? *firstError : std::string("none")));
+    if (!complete) {
+        if (cancelled())
+            result.error = "cancelled";
+        else
+            result.error = firstError ? *firstError
+                                      : std::string("incomplete range download");
         return result;
     }
     result.ok = true;
@@ -714,8 +932,12 @@ void DownloadManager::loadHistory() {
         state->state = (DownloadState)raw;
         state->received = item.value("received", (uint64_t)0);
         state->total = item.value("total", (uint64_t)0);
-        // Restored records have no provider/file handle, so they can only be
-        // inspected and deleted.
+        state->file.id = item.value("file_id", std::string());
+        // A record whose part file is still on the card can be resumed, so the
+        // provider is looked up again instead of leaving it dead in the list.
+        if (state->kind == TransferKind::Download && !state->file.id.empty())
+            state->providerRef =
+                DriveManager::instance().findByNameOrId(state->provider);
         state->cancelled.store(true);
         state->id = this->nextId++;
         this->tasks.push_back(state);
@@ -742,6 +964,7 @@ void DownloadManager::saveHistory() {
             item["kind"] = task->kind == TransferKind::Upload ? 1 : 0;
             item["local_path"] = task->localPath;
             item["parent_id"] = task->parentId;
+            item["file_id"] = task->file.id;
             item["received"] = task->received;
             item["total"] = task->total;
             if (task->state == DownloadState::Queued ||
@@ -930,7 +1153,12 @@ void DownloadManager::launch(const std::shared_ptr<TaskState>& state) {
                     });
                 return;
             }
-            std::string path = uniquePath(joinPath(dir, sanitizeName(name)));
+            // A task retried after a failure keeps its destination while the
+            // part file is still on the card, so the resume state lines up with
+            // the bytes already downloaded.
+            std::string path = hasResumePart(state->path)
+                                   ? state->path
+                                   : uniquePath(joinPath(dir, sanitizeName(name)));
             {
                 std::lock_guard<std::mutex> lock(
                     DownloadManager::instance().mutex);
@@ -940,7 +1168,14 @@ void DownloadManager::launch(const std::shared_ptr<TaskState>& state) {
 
             cpr::async([state, url, headers, path, dir, name] {
                 std::string dest = path;
-                FILE* file = fopen(dest.c_str(), "wb");
+                // Everything lands in "<name>.part" and is renamed on success:
+                // a stopped transfer therefore never shows up as a playable
+                // file, and its bytes stay available for the next attempt.
+                // A part file left by an earlier attempt must survive this
+                // check: "wb" would truncate it and take the resume data with
+                // it, so an existing part is opened read/write instead.
+                FILE* file = fopen(partPathFor(dest).c_str(), "r+b");
+                if (!file) file = fopen(partPathFor(dest).c_str(), "wb");
                 if (!file) {
                     int openError = errno;
                     // FatFs on Switch reports ENOENT for names it cannot
@@ -964,7 +1199,7 @@ void DownloadManager::launch(const std::shared_ptr<TaskState>& state) {
                     dest = uniquePath(joinPath(dir, asciiName(name)));
                     DownloadManager::instance().update(
                         state, [&](TaskState& task) { task.path = dest; });
-                    file = fopen(dest.c_str(), "wb");
+                    file = fopen(partPathFor(dest).c_str(), "wb");
                     if (!file) {
                         std::string reason = strerror(openError);
                         DownloadManager::instance().update(
@@ -981,6 +1216,9 @@ void DownloadManager::launch(const std::shared_ptr<TaskState>& state) {
 
                 bool finished = false;
                 std::string failure;
+                // Kept outside the transfer block: the failure path needs to
+                // know whether the part file can serve as a resume point.
+                RangeResult ranges;
 
                 auto report = [state](uint64_t received, uint64_t total) {
                     DownloadManager::instance().update(
@@ -996,16 +1234,38 @@ void DownloadManager::launch(const std::shared_ptr<TaskState>& state) {
 
                     // Large files go through several ranged streams; the plain
                     // download below is the fallback when Range is unsupported.
-                    RangeResult ranges = downloadRanges(
-                        url, headers, dest, report,
-                        [state] { return state->cancelled.load(); });
-                    if (ranges.attempted) {
+                    // A second pass resumes the segments the first one stored,
+                    // so a single refused connection never restarts the file.
+                    // Every host is probed for range support: a hit serves the
+                    // file through the resume engine — four connections for the
+                    // CDNs that handle them well, one otherwise — so a stopped
+                    // transfer continues instead of starting over. A second pass
+                    // only asks for what the first one left behind; a host that
+                    // stores nothing is handed to the plain stream below.
+                    const int connections = preferredConnections(url);
+                    downloadLog("start host=" + urlHost(url) +
+                                " conn=" + std::to_string(connections));
+                    for (int pass = 0; pass < kRangePasses; pass++) {
+                        ranges = downloadRanges(
+                            url, headers, dest, report,
+                            [state] { return state->cancelled.load(); },
+                            connections);
+                        if (!ranges.attempted || ranges.ok) break;
+                        if (state->cancelled.load() || ranges.stored == 0) break;
+                        std::this_thread::sleep_for(
+                            std::chrono::milliseconds(700));
+                    }
+                    if (ranges.attempted && (ranges.ok || ranges.stored > 0)) {
                         finished = ranges.ok;
                         if (!finished)
                             failure = ranges.error.empty() ? "download failed"
                                                            : ranges.error;
-                    } else {
-                        FILE* target = fopen(dest.c_str(), "wb");
+                    } else if (!state->cancelled.load()) {
+                        downloadLog("single host=" + urlHost(url));
+                        // The stream starts the file over, so any state left by
+                        // an earlier attempt no longer describes the part file.
+                        dropResumeInfo(dest);
+                        FILE* target = fopen(partPathFor(dest).c_str(), "wb");
                         if (!target) {
                             failure = std::string("cannot open destination "
                                                   "file: ") +
@@ -1083,14 +1343,25 @@ void DownloadManager::launch(const std::shared_ptr<TaskState>& state) {
                     }
                 }
 
+                if (finished && !state->cancelled.load() &&
+                    !commitPart(dest)) {
+                    finished = false;
+                    failure = "cannot finalize download file";
+                }
+
                 if (state->cancelled.load()) {
-                    unlink(dest.c_str());
+                    // A cancel is "stop for now", not "throw the bytes away":
+                    // the part file and its state stay so 重试 continues from
+                    // where it stopped. Deleting the record (or clearing the
+                    // list) is what actually discards the data.
                     DownloadManager::instance().update(
                         state, [](TaskState& task) {
                             task.state = DownloadState::Cancelled;
                         });
                 } else if (!finished) {
-                    unlink(dest.c_str());
+                    // Only a part file with bytes behind a resume state is
+                    // worth keeping; anything else cannot be continued.
+                    if (ranges.stored == 0) dropPartialDownload(dest);
                     DownloadManager::instance().update(
                         state, [&](TaskState& task) {
                             task.state = DownloadState::Failed;
@@ -1123,14 +1394,24 @@ void DownloadManager::retry(uint64_t id) {
         std::lock_guard<std::mutex> lock(mutex);
         for (auto& task : tasks) {
             if (task->id != id) continue;
-            if (!task->providerRef) return;  // restored history: not retryable
+            if (!task->providerRef) {
+                // Restored after a restart: resolve the provider again so the
+                // part file still on the card can be resumed.
+                if (task->kind == TransferKind::Download &&
+                    !task->file.id.empty())
+                    task->providerRef =
+                        DriveManager::instance().findByNameOrId(task->provider);
+                if (!task->providerRef) return;
+            }
             if (task->state == DownloadState::Queued ||
                 task->state == DownloadState::Running)
                 return;
             task->cancelled.store(false);
             task->received = 0;
             task->total = 0;
-            task->path.clear();
+            // Keep the destination while a part file is waiting there: the
+            // resume state and the already downloaded bytes belong to it.
+            if (!hasResumePart(task->path)) task->path.clear();
             task->error.clear();
             task->state = DownloadState::Queued;
             target = task;
@@ -1146,6 +1427,7 @@ void DownloadManager::retry(uint64_t id) {
 }
 
 void DownloadManager::remove(uint64_t id) {
+    std::string partial;
     {
         std::lock_guard<std::mutex> lock(mutex);
         for (auto it = tasks.begin(); it != tasks.end(); ++it) {
@@ -1156,10 +1438,13 @@ void DownloadManager::remove(uint64_t id) {
                 if ((*it)->state == DownloadState::Queued)
                     (*it)->state = DownloadState::Cancelled;
             }
+            if ((*it)->state != DownloadState::Done) partial = (*it)->path;
             tasks.erase(it);
             break;
         }
     }
+    // The record is gone, so the part file would never be resumed.
+    if (!partial.empty()) dropPartialDownload(partial);
     this->saveHistory();
 }
 
@@ -1185,8 +1470,14 @@ void DownloadManager::cancel(uint64_t id) {
 }
 
 void DownloadManager::clearFinished() {
+    std::vector<std::string> partials;
     {
         std::lock_guard<std::mutex> lock(mutex);
+        for (const auto& task : tasks)
+            if ((task->state == DownloadState::Failed ||
+                 task->state == DownloadState::Cancelled) &&
+                !task->path.empty())
+                partials.push_back(task->path);
         tasks.erase(std::remove_if(tasks.begin(), tasks.end(),
                                    [](const std::shared_ptr<TaskState>& task) {
                                        return task->state == DownloadState::Done ||
@@ -1196,6 +1487,8 @@ void DownloadManager::clearFinished() {
                                    }),
                     tasks.end());
     }
+    // Clearing the list drops the records, so their part files are orphans.
+    for (const auto& path : partials) dropPartialDownload(path);
     this->saveHistory();
 }
 
