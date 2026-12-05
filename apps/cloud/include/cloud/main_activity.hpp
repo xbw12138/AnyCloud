@@ -21,4 +21,8 @@ void focusDownloadsTab();
 /// bar.
 void refreshProviderBadge();
 
+/// Shows a transient bottom-centred toast over the shell. Replaces
+/// brls::Application::notify(), which is a stub in this borealis fork.
+void showAppToast(const std::string& text);
+
 }  // namespace cloud

@@ -21,6 +21,7 @@
 #include "cloud/util/analytics.hpp"
 #include "cloud/util/announcement.hpp"
 #include "cloud/util/sd_share.hpp"
+#include "cloud/util/time_sync.hpp"
 #include "nxkit/config.hpp"
 #include "nxkit/ui/auto_tab_frame.hpp"
 
@@ -62,6 +63,12 @@ private:
 };
 
 ProviderBadge* gProviderBadge = nullptr;
+
+/// Bottom-centred toast of the shell. borealis' Application::notify() is a stub
+/// in this fork, so anything that wants a toast goes through showAppToast().
+brls::Box* gToastHost = nullptr;
+brls::Label* gToastLabel = nullptr;
+int gToastToken = 0;
 
 /// The intro hands the focus back to the shell when it ends. A dialog pushed
 /// before that moment loses the focus and cannot be picked, so startup dialogs
@@ -185,13 +192,37 @@ void checkAnnouncement() {
 
 void focusDownloadsTab() {
     if (!gTabs) return;
+    // Moves the cursor onto the tab button; the focus event is what swaps the
+    // page underneath, so the new content is only there once this returns.
     gTabs->focusTab(kDownloadsTabIndex);
+    // Then hand the stick to the list itself. Popping the folder picker right
+    // after the download starts restores the cursor to the folder it came from,
+    // which left the transfers page open with the selection still up in the
+    // file grid; deferring one frame puts us after that restore.
+    brls::sync([] {
+        if (!gTabs) return;
+        if (auto* page = dynamic_cast<DownloadPage*>(gTabs->getActiveTab()))
+            page->focusFirstRow();
+    });
 }
 
 void refreshProviderBadge() {
     if (!gProviderBadge) return;
     auto provider = DriveManager::instance().current();
     gProviderBadge->setText(provider ? provider->name() : "");
+}
+
+void showAppToast(const std::string& text) {
+    if (!gToastHost || !gToastLabel) return;
+    gToastLabel->setText(text);
+    gToastHost->setVisibility(brls::Visibility::VISIBLE);
+
+    // A newer toast must not be hidden by an older timer.
+    const int token = ++gToastToken;
+    brls::delay(2600, [token] {
+        if (token != gToastToken || !gToastHost) return;
+        gToastHost->setVisibility(brls::Visibility::GONE);
+    });
 }
 
 static void addTab(AutoTabFrame* tabs, const std::string& label,
@@ -283,6 +314,19 @@ brls::View* MainActivity::createContentView() {
         });
     });
 
+    // 自动校准主机时间：配置里可关闭。失败（离线 / 无权限）时保持静默，
+    // 只写错误日志，避免开机就弹失败提示。
+    if (nxkit::Config::instance().getBool("ui.auto_time_sync", true)) {
+        syncInternetTime([](bool applied, int64_t) {
+            if (!applied) return;
+            brls::sync([] {
+                afterIntro([] {
+                    showAppToast("cloud/settings/time_synced"_i18n);
+                });
+            });
+        });
+    }
+
     // Usage stats (launch PV + device UV) and the startup announcement. The
     // announcement dialog waits for the intro to end.
     reportUsage("open");
@@ -307,6 +351,31 @@ brls::View* MainActivity::createContentView() {
     const bool statusBar =
         nxkit::Config::instance().getBool("ui.status_bar", true);
     if (statusBar) root->addView(new StatusBarView());
+
+    // Toast overlay. Drawn above the pages but below the intro, never focusable
+    // so it cannot steal the stick from the list underneath.
+    gToastHost = new brls::Box(brls::Axis::ROW);
+    gToastHost->setPositionType(brls::PositionType::ABSOLUTE);
+    gToastHost->setPositionBottom(statusBar ? 24.0f + 73.0f + 18.0f : 42.0f);
+    gToastHost->setWidthPercentage(100);
+    gToastHost->setJustifyContent(brls::JustifyContent::CENTER);
+    gToastHost->setFocusable(false);
+    gToastHost->setVisibility(brls::Visibility::GONE);
+
+    brls::Box* toast = new brls::Box(brls::Axis::ROW);
+    toast->setAlignItems(brls::AlignItems::CENTER);
+    toast->setPadding(12, 22, 12, 22);
+    toast->setCornerRadius(19);
+    toast->setBackgroundColor(nvgRGBA(0, 0, 0, 190));
+    toast->setFocusable(false);
+
+    gToastLabel = new brls::Label();
+    gToastLabel->setFontSize(14);
+    gToastLabel->setTextColor(nvgRGB(255, 255, 255));
+    toast->addView(gToastLabel);
+
+    gToastHost->addView(toast);
+    root->addView(gToastHost);
 
     // "Now playing" pill + R3 back to the player, shared with the viewers. It
     // sits above the status bar when that one is visible.

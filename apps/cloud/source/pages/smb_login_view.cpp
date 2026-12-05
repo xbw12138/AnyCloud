@@ -6,9 +6,10 @@
 
 #include <cpr/async.h>
 
+#include "cloud/drive/connection_store.hpp"
 #include "cloud/drive/drive_manager.hpp"
 #include "cloud/drive/smb_bridge.hpp"
-#include "cloud/drive/smb_drive.hpp"
+#include "cloud/main_activity.hpp"
 #include "cloud/util/error_log.hpp"
 
 using namespace brls::literals;
@@ -88,7 +89,8 @@ private:
 
 }  // namespace
 
-SmbLoginView::SmbLoginView() {
+SmbLoginView::SmbLoginView(const std::string& connectionId)
+    : connectionId(connectionId) {
     brls::Theme theme = brls::Application::getTheme();
 
     this->setAxis(brls::Axis::COLUMN);
@@ -102,13 +104,10 @@ SmbLoginView::SmbLoginView() {
     title->setHorizontalAlign(brls::HorizontalAlign::CENTER);
     this->addView(title);
 
-    // Reuse the stored share when the user opens the form again.
-    auto provider = std::dynamic_pointer_cast<SmbDrive>(
-        DriveManager::instance().find("smb"));
-    if (!provider)
-        provider = std::dynamic_pointer_cast<SmbDrive>(
-            DriveManager::instance().current());
-    if (provider) this->form = provider->config();
+    // Editing an existing share: reuse its details so nothing has to be
+    // retyped. A new share starts with an empty form.
+    if (!this->connectionId.empty())
+        this->form = ConnectionStore::instance().smbConfig(this->connectionId);
 
     this->addField(Server, "cloud/smb/server"_i18n, "cloud/smb/server_value"_i18n);
     this->addField(Share, "cloud/smb/share"_i18n, "cloud/smb/share_value"_i18n);
@@ -284,19 +283,13 @@ void SmbLoginView::connect() {
         return;
     }
 
-    auto provider = std::dynamic_pointer_cast<SmbDrive>(
-        DriveManager::instance().current());
-    if (!provider) {
-        this->setStatus("cloud/smb/failed"_i18n, true);
-        return;
-    }
-
+    const std::string connectionId = this->connectionId;
     this->busy = true;
     this->setStatus("cloud/smb/connecting"_i18n, false);
     if (this->connectButton)
         this->connectButton->setState(brls::ButtonState::DISABLED);
 
-    cpr::async([this, alive = this->alive, config, provider] {
+    cpr::async([this, alive = this->alive, config, connectionId] {
         SmbSession session(config);
         std::string error;
         bool ok = session.connect(error);
@@ -305,7 +298,7 @@ void SmbLoginView::connect() {
             std::vector<SmbEntry> entries;
             ok = session.list("/", entries, error);
         }
-        brls::sync([this, alive, config, provider, ok, error] {
+        brls::sync([this, alive, config, connectionId, ok, error] {
             if (!*alive) return;
             this->busy = false;
             if (this->connectButton)
@@ -316,7 +309,23 @@ void SmbLoginView::connect() {
                                 true);
                 return;
             }
-            provider->applyConfig(config);
+
+            ConnectionStore& store = ConnectionStore::instance();
+            const bool isNew = connectionId.empty();
+            std::string id = connectionId;
+            if (isNew)
+                id = store.addSmb("", config).id;
+            else
+                store.updateSmb(id, "", config);
+
+            DriveManager& manager = DriveManager::instance();
+            const bool activeBefore =
+                manager.current() &&
+                manager.current()->id() == "smb:" + id;
+            // Rebuild the share providers so the new / edited connection shows
+            // up everywhere a drive list is built.
+            manager.reloadConnections();
+
             // Bring the local http bridge up now, while the form is still on
             // screen: the first media open then only builds a url instead of
             // starting a server in the middle of the player's setup.
@@ -326,10 +335,13 @@ void SmbLoginView::connect() {
                 return;
             }
             ErrorLog::instance().write(std::string("smb: 连接成功"));
-            // The pages behind this form were built while the share was still
-            // unset, so re-activate the drive: that bumps the manager's
-            // generation and makes the browser reload at the share root.
-            DriveManager::instance().setCurrent(provider->id());
+            // Adding a share selects it; editing only re-activates the share
+            // that was already on screen.
+            if (isNew || activeBefore) {
+                if (auto provider = manager.find("smb:" + id))
+                    manager.setCurrent(provider->id());
+            }
+            refreshProviderBadge();
             brls::Application::notify("cloud/smb/success"_i18n);
             brls::Application::popActivity();
         });

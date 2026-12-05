@@ -157,6 +157,7 @@ nxkit_add_app(cloud
         source/update_check.cpp
         source/drive/aliyun_drive.cpp
         source/drive/baidu_drive.cpp
+        source/drive/connection_store.cpp
         source/drive/drive115.cpp
         source/drive/download_manager.cpp
         source/drive/drive_manager.cpp
@@ -194,6 +195,7 @@ nxkit_add_app(cloud
         source/ui/now_playing_overlay.cpp
         source/ui/popup.cpp
         source/ui/qr_view.cpp
+        source/ui/loading_spinner.cpp
         source/util/audio_name.cpp
         source/util/announcement.cpp
         source/util/analytics.cpp
@@ -210,6 +212,7 @@ nxkit_add_app(cloud
         source/util/range_relay.cpp
         source/util/sd_share.cpp
         source/util/text_encoding.cpp
+        source/util/time_sync.cpp
         source/util/trace_log.cpp
         source/util/gbk_table.cpp
         source/util/zip_extract.cpp

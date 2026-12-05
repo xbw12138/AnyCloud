@@ -83,6 +83,18 @@ static std::string lowerName(const std::string& name) {
     return value;
 }
 
+/// Display name of the drive a recent entry came from. Resolving it against
+/// the current connections keeps the label in sync with renames and reports
+/// shares that were removed instead of showing a stale name.
+static std::string providerDisplayName(const DriveFile& file) {
+    if (file.providerId.empty()) return file.provider;
+    if (auto provider = DriveManager::instance().find(file.providerId))
+        return provider->name();
+    // LAN push / local files are not registered drives.
+    if (file.providerId.rfind("smb", 0) != 0) return file.provider;
+    return "cloud/recent/connection_missing"_i18n;
+}
+
 /// macOS / Windows metadata files that every network share carries. They look
 /// like media by extension but are resource forks: playing one fails with
 /// "unrecognized file format", so they are kept out of the listing.
@@ -787,8 +799,9 @@ public:
         this->thumb->setTint(typeTint(file.isDir, file.mediaKind()));
         this->nameLabel->setText(file.name);
 
-        this->providerLabel->setText(file.provider);
-        this->hasProvider = !file.provider.empty() && !file.isDir;
+        const std::string provider = providerDisplayName(file);
+        this->providerLabel->setText(provider);
+        this->hasProvider = !provider.empty() && !file.isDir;
         bool showPill = !this->listMode && this->hasProvider;
         this->providerPill->setVisibility(showPill
                                               ? brls::Visibility::VISIBLE
@@ -799,8 +812,8 @@ public:
             meta += "  ·  " + formatSize(file.size);
         std::string date = formatDate(file.updatedAt);
         if (!date.empty()) meta += "  ·  " + date;
-        if (this->listMode && !file.provider.empty())
-            meta = file.provider + "  ·  " + meta;
+        if (this->listMode && !provider.empty())
+            meta = provider + "  ·  " + meta;
         this->metaLabel->setText(meta);
 
         this->chevron->setVisibility(this->listMode && file.isDir
@@ -1359,14 +1372,14 @@ void FileListPage::showLoginState() {
     // shared between the two layouts.
     if (this->grid) this->grid->setVisibility(brls::Visibility::GONE);
     this->emptyView->setVisibility(brls::Visibility::VISIBLE);
-    bool isSmb = this->provider && this->provider->id() == "smb";
-    bool isWebDav = this->provider && this->provider->id() == "webdav";
+    bool isSmb = this->provider && this->provider->kind() == "smb";
+    bool isWebDav = this->provider && this->provider->kind() == "webdav";
     this->emptyView->setContent(
         CloudEmptyView::Mode::Login,
-        isSmb ? "cloud/smb/title"_i18n
+        isSmb ? "cloud/profile/guest"_i18n
               : isWebDav ? "cloud/webdav/title"_i18n
                          : "cloud/files/login_title"_i18n,
-        isSmb ? "cloud/smb/user_value"_i18n
+        isSmb ? "cloud/smb/login_desc"_i18n
               : isWebDav ? "cloud/webdav/url_value"_i18n
                          : "cloud/files/login_desc"_i18n);
     this->emptyView->setAction(
@@ -1921,6 +1934,15 @@ void FileListPage::openItem(size_t index) {
         if (this->mode != Mode::Recent) return true;
         return candidate.providerId == file.providerId;
     };
+    // Recent entries are played with their own drive; follow that drive once
+    // the playlist is built, so switching cannot invalidate it.
+    auto activateDrive = [this, &drive] {
+        if (this->mode != Mode::Recent) return;
+        auto current = DriveManager::instance().current();
+        if (current && current->id() == drive->id()) return;
+        DriveManager::instance().setCurrent(drive->id());
+        refreshProviderBadge();
+    };
 
     switch (kind) {
         case MediaKind::Video: {
@@ -1949,6 +1971,7 @@ void FileListPage::openItem(size_t index) {
             }
             brls::Application::pushActivity(new brls::Activity(
                 new PlayerPage(drive, std::move(playlist), start, false)));
+            activateDrive();
             break;
         }
         case MediaKind::Audio: {
@@ -1968,6 +1991,7 @@ void FileListPage::openItem(size_t index) {
             }
             brls::Application::pushActivity(new brls::Activity(
                 new PlayerPage(drive, std::move(playlist), start, true)));
+            activateDrive();
             break;
         }
         case MediaKind::Image: {
@@ -1981,6 +2005,7 @@ void FileListPage::openItem(size_t index) {
             }
             brls::Application::pushActivity(new brls::Activity(
                 new ImageViewer(drive, std::move(images), start)));
+            activateDrive();
             break;
         }
         default:

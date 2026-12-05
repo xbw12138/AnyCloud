@@ -19,6 +19,9 @@
 #include <string>
 #include <vector>
 
+#include "cloud/drive/connection_store.hpp"
+#include "cloud/drive/drive_manager.hpp"
+#include "cloud/main_activity.hpp"
 #include "cloud/pages/error_log_page.hpp"
 #include "cloud/pages/http_log_page.hpp"
 #include "cloud/pages/local_dir_page.hpp"
@@ -1202,6 +1205,13 @@ brls::View* SettingsPage::createContentView() {
         config.getBool("ui.boot_splash", true), [](bool value) {
             writeBool("ui.boot_splash", value);
         }));
+    general->addView(divider());
+    general->addView(new ToggleRow(
+        "cloud/settings/auto_time_sync"_i18n,
+        "cloud/settings/auto_time_sync_detail"_i18n,
+        config.getBool("ui.auto_time_sync", true), [](bool value) {
+            writeBool("ui.auto_time_sync", value);
+        }));
 #ifdef BUILTIN_NSP
     general->addView(divider());
     general->addView(new ActionRow("cloud/profile/desktop"_i18n, "", [] {
@@ -1269,7 +1279,14 @@ brls::View* SettingsPage::createContentView() {
                                     importConfigBackup(path);
                                 brls::sync([alive, result] {
                                     if (!*alive) return;
-                                    if (result.ok)
+                                    if (result.ok) {
+                                        // Saved accounts came back with the
+                                        // config: rebuild the share list and
+                                        // the badge on the UI thread.
+                                        ConnectionStore::instance().reload();
+                                        DriveManager::instance()
+                                            .reloadConnections();
+                                        refreshProviderBadge();
                                         showUnpackInfo(
                                             brls::getStr(
                                                 "cloud/settings/backup_title"),
@@ -1277,7 +1294,7 @@ brls::View* SettingsPage::createContentView() {
                                                 "cloud/settings/"
                                                 "backup_import_done",
                                                 result.path));
-                                    else
+                                    } else
                                         showUnpackInfo(
                                             brls::getStr(
                                                 "cloud/settings/backup_title"),

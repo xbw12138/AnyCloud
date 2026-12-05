@@ -10,6 +10,7 @@
 #include <cstdio>
 
 #include "cloud/drive/drive_manager.hpp"
+#include "cloud/drive/smb_drive.hpp"
 #include "cloud/pages/smb_login_view.hpp"
 #include "cloud/pages/webdav_login_view.hpp"
 #include "cloud/util/error_log.hpp"
@@ -54,15 +55,21 @@ LoginPage::LoginPage() {}
 brls::View* LoginPage::createContentView() {
     // SMB / WebDAV have no QR code: their forms play the role of the scan step.
     auto provider = DriveManager::instance().current();
-    if (provider && (provider->id() == "smb" || provider->id() == "webdav")) {
+    if (provider &&
+        (provider->kind() == "smb" || provider->kind() == "webdav")) {
         brls::Box* page = new brls::Box(brls::Axis::COLUMN);
         page->setGrow(1);
         page->setAlignItems(brls::AlignItems::CENTER);
         page->setJustifyContent(brls::JustifyContent::CENTER);
-        if (provider->id() == "webdav")
+        if (provider->kind() == "webdav") {
             page->addView(new WebDavLoginView());
-        else
-            page->addView(new SmbLoginView());
+        } else {
+            // Edit the share the user is currently on.
+            std::string connectionId;
+            if (auto smb = std::dynamic_pointer_cast<SmbDrive>(provider))
+                connectionId = smb->connectionId();
+            page->addView(new SmbLoginView(connectionId));
+        }
         return page;
     }
 

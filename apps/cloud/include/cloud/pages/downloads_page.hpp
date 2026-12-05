@@ -24,6 +24,10 @@ public:
     /// Called by the refresh timer; also used right after construction.
     void refresh();
 
+    /// Puts the cursor on the first task, so jumping here from a "download to"
+    /// action lands on the list instead of the sidebar.
+    void focusFirstRow();
+
 private:
     struct Row {
         uint64_t id = 0;

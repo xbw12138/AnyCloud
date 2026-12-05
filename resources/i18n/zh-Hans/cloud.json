@@ -80,6 +80,7 @@
     "play": "播放",
     "resume": "继续观看",
     "provider_missing": "该资源所属网盘当前不可用",
+    "connection_missing": "连接已删除",
     "remove": "从最近观看中移除",
     "removed": "已移除该记录",
     "clear": "清空最近观看",
@@ -284,6 +285,10 @@
     "capacity": "容量",
     "guest": "未登录",
     "switch": "切换网盘",
+    "switch_account": "切换账号",
+    "add_account": "＋ 添加账号",
+    "not_logged_in": "（未登录）",
+    "current_account": "当前账号：{0}",
     "open": "打开",
     "unknown": "未知用户",
     "login": "扫码登录",
@@ -496,6 +501,9 @@
     "autoplay_detail": "一集播完后倒计时 10 秒自动播放下一集",
     "boot_splash": "启动动画",
     "boot_splash_detail": "启动时播放 Switch 风格的开场动画",
+    "auto_time_sync": "自动同步互联网时间",
+    "auto_time_sync_detail": "启动时用网络时间校准主机时钟，关闭后使用主机自带时间",
+    "time_synced": "已同步互联网时间",
     "status_bar": "系统状态栏",
     "status_bar_detail": "在首页底部显示电池、网络、时间与按键提示",
     "section_share": "文件共享",
@@ -598,6 +606,8 @@
     "new_dir": "新建文件夹",
     "new_dir_failed": "无法创建文件夹",
     "open": "打开",
+    "play": "播放",
+    "preview": "预览",
     "unpack": "解压到当前目录",
     "actions": "操作",
     "move": "移动到…",
@@ -631,8 +641,9 @@
     "success": "连接成功",
     "hint": "↑/↓ 选择  A 编辑  X 连接  B 返回",
     "edit": "编辑",
-    "configure": "配置网络共享",
-    "logout_confirm": "确认退出连接？退出后需要重新配置连接"
+    "configure": "登录共享",
+    "login_desc": "登录当前共享后才能浏览文件",
+    "logout_confirm": "确认退出当前共享？账号会保留，之后可随时重新登录"
   },
   "webdav": {
     "title": "连接 WebDAV",
@@ -650,7 +661,7 @@
     "success": "连接成功",
     "hint": "↑/↓ 选择  A 编辑  X 连接  B 返回",
     "edit": "编辑",
-    "configure": "配置 WebDAV",
+    "configure": "登录 WebDAV",
     "logout_confirm": "确认退出连接？退出后需要重新填写地址与账号"
   },
   "backup": {

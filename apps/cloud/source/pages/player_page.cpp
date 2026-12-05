@@ -23,6 +23,7 @@
 #include "cloud/drive/music_session.hpp"
 #include "cloud/drive/playback_store.hpp"
 #include "cloud/drive/recent_store.hpp"
+#include "cloud/ui/loading_spinner.hpp"
 #include "cloud/util/audio_name.hpp"
 #include "cloud/util/error_log.hpp"
 #include "cloud/util/trace_log.hpp"
@@ -92,57 +93,6 @@ void audioDrawBold(NVGcontext* vg, float x, float y, const std::string& text,
     nvgText(vg, x, y, text.c_str(), nullptr);
     nvgText(vg, x + 0.6f, y, text.c_str(), nullptr);
 }
-
-/// Rotating arc with a caption, drawn while the video has no frame yet. It is
-/// painted instead of built from widgets so it stays transparent: an opaque
-/// loading card over the picture looked like a broken player.
-class LoadingSpinner : public brls::View {
-public:
-    LoadingSpinner() {
-        this->setFocusable(false);
-        this->setWidth(84);
-        this->setHeight(84);
-    }
-
-    void setCaption(std::string value) { this->caption = std::move(value); }
-
-    void draw(NVGcontext* vg, float x, float y, float width, float height,
-              brls::Style style, brls::FrameContext* ctx) override {
-        if (width <= 0 || height <= 0) return;
-        nvgFontFaceId(vg, brls::Application::getDefaultFont());
-        const float radius = std::min(width, height) * 0.34f;
-        const float cx = x + width * 0.5f;
-        const float cy = y + height * 0.5f;
-        const double now =
-            std::chrono::duration<double>(
-                std::chrono::steady_clock::now().time_since_epoch())
-                .count();
-        const float start = (float)(fmod(now, 1.2) / 1.2 * 2.0 * M_PI);
-
-        nvgBeginPath(vg);
-        nvgCircle(vg, cx, cy, radius);
-        nvgStrokeWidth(vg, 4.0f);
-        nvgStrokeColor(vg, nvgRGBA(255, 255, 255, 40));
-        nvgStroke(vg);
-
-        nvgBeginPath(vg);
-        nvgArc(vg, cx, cy, radius, start, start + (float)(M_PI * 1.35), NVG_CW);
-        nvgLineCap(vg, NVG_ROUND);
-        nvgStrokeWidth(vg, 4.0f);
-        nvgStrokeColor(vg, nvgRGBA(255, 255, 255, 240));
-        nvgStroke(vg);
-
-        if (!this->caption.empty()) {
-            nvgFontSize(vg, 15.0f);
-            nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_TOP);
-            nvgFillColor(vg, nvgRGBA(255, 255, 255, 205));
-            nvgText(vg, cx, cy + radius + 12.0f, this->caption.c_str(), nullptr);
-        }
-    }
-
-private:
-    std::string caption;
-};
 
 /// Full-screen audio stage, laid out like a widescreen music dashboard: an
 /// immersive blue-purple backdrop, a dim spinning record with a thin tonearm on

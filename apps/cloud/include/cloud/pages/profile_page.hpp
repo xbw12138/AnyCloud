@@ -44,6 +44,8 @@ private:
     void openLogin();
     void logout();
     void openProviderMenu();
+    /// Lists the saved accounts of the current drive, plus an "add" entry.
+    void openAccountPicker();
 
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
 
@@ -57,6 +59,7 @@ private:
     StorageBar* capacityBar = nullptr;
 
     ActionTile* refreshTile = nullptr;
+    ActionTile* switchTile = nullptr;
     brls::Box* switchButton = nullptr;
     ActionTile* accountTile = nullptr;
 

@@ -16,20 +16,10 @@
 #include <smb2/libsmb2.h>
 
 #include "cloud/drive/smb_bridge.hpp"
-#include "nxkit/auth_store.hpp"
 
 namespace cloud {
 
 namespace {
-
-const char* kKeyServer = "cloud.smb.server";
-const char* kKeyShare = "cloud.smb.share";
-const char* kKeyUser = "cloud.smb.user";
-const char* kKeyPassword = "cloud.smb.password";
-/// Set when the user signs out. The share details stay in the store so the
-/// form can prefill them, but the drive counts as signed out until the user
-/// connects again.
-const char* kKeySignedOut = "cloud.smb.signed_out";
 
 std::string lowerCase(const std::string& text) {
     std::string out = text;
@@ -77,13 +67,9 @@ bool SmbDrive::isLoggedIn() const {
 std::string SmbDrive::loginError() const { return "not logged in"; }
 
 void SmbDrive::loadCredentials() {
-    nxkit::AuthStore& store = nxkit::AuthStore::instance();
-    SmbConfig config;
-    config.server = smbNormalizeServer(store.get(kKeyServer));
-    config.share = store.get(kKeyShare);
-    config.user = store.get(kKeyUser);
-    config.password = store.get(kKeyPassword);
-    const bool signedOut = store.get(kKeySignedOut) == "1";
+    ConnectionStore& store = ConnectionStore::instance();
+    const SmbConfig config = store.smbConfig(this->connection.id);
+    const bool signedOut = store.smbSignedOut(this->connection.id);
 
     {
         std::lock_guard<std::mutex> lock(this->mutex);
@@ -92,46 +78,23 @@ void SmbDrive::loadCredentials() {
     }
     // The bridge may be asked for a url before the settings page runs again.
     if (this->isLoggedIn()) {
-        SmbBridge::instance().setConfig(config);
+        SmbBridge::instance().setConfig(this->connection.id, config);
         // Start the listener together with the restored share, so the first
         // media open after a restart does not have to pay for it.
         SmbBridge::instance().start();
     }
 }
 
-void SmbDrive::applyConfig(const SmbConfig& config) {
-    SmbConfig normalized = config;
-    normalized.server = smbNormalizeServer(config.server);
-    normalized.share = smbNormalize(config.share);
-    if (normalized.share == "/") normalized.share.clear();
-    else if (!normalized.share.empty() && normalized.share[0] == '/')
-        normalized.share.erase(normalized.share.begin());
-
-    nxkit::AuthStore& store = nxkit::AuthStore::instance();
-    store.set(kKeyServer, normalized.server);
-    store.set(kKeyShare, normalized.share);
-    store.set(kKeyUser, normalized.user);
-    store.set(kKeyPassword, normalized.password);
-    store.remove(kKeySignedOut);
-
-    {
-        std::lock_guard<std::mutex> lock(this->mutex);
-        this->credentials = normalized;
-        this->configured = normalized.valid();
-    }
-    SmbBridge::instance().setConfig(normalized);
-}
-
 void SmbDrive::logout() {
     // Keep the share details so the form comes back filled in; only the
     // session ends and the stored "signed out" marker keeps it that way after
     // a restart.
-    nxkit::AuthStore::instance().set(kKeySignedOut, "1");
+    ConnectionStore::instance().setSmbSignedOut(this->connection.id, true);
     {
         std::lock_guard<std::mutex> lock(this->mutex);
         this->configured = false;
     }
-    SmbBridge::instance().setConfig(SmbConfig());
+    SmbBridge::instance().removeConfig(this->connection.id);
 }
 
 void SmbDrive::qrToken(
@@ -240,8 +203,9 @@ void SmbDrive::downloadInfo(
     // The share form starts the local bridge, so this is a plain lookup: no
     // worker hop and no thread creation while the player is opening a file.
     SmbBridge& bridge = SmbBridge::instance();
-    bridge.setConfig(this->config());
-    const std::string url = bridge.urlFor(smbNormalize(fileId));
+    bridge.setConfig(this->connection.id, this->config());
+    const std::string url =
+        bridge.urlFor(this->connection.id, smbNormalize(fileId));
     if (url.empty()) {
         callback("", "", "smb: local bridge is not running");
         return;

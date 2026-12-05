@@ -337,15 +337,17 @@ void serveClient(int fd) {
         return;
     }
 
+    std::string connectionId = queryParam(request.query, "c");
     std::string sharePath = queryParam(request.query, "p");
-    logDebug("bridge: " + request.method + " path='" + sharePath + "'");
+    logDebug("bridge: " + request.method + " conn='" + connectionId +
+             "' path='" + sharePath + "'");
     if (sharePath.empty()) {
         replyError(fd, 400, "missing path");
         return;
     }
 
     SmbBridge& bridge = SmbBridge::instance();
-    SmbConfig config = bridge.config();
+    SmbConfig config = bridge.config(connectionId);
     if (!config.valid()) {
         replyError(fd, 503, "smb share is not configured");
         return;
@@ -425,20 +427,31 @@ SmbBridge& SmbBridge::instance() {
     return bridge;
 }
 
-void SmbBridge::setConfig(const SmbConfig& config) {
+void SmbBridge::setConfig(const std::string& connectionId,
+                          const SmbConfig& config) {
+    if (connectionId.empty()) return;
     std::lock_guard<std::mutex> lock(this->mutex);
-    this->credentials = config;
+    this->credentials[connectionId] = config;
 }
 
-SmbConfig SmbBridge::config() const {
+SmbConfig SmbBridge::config(const std::string& connectionId) const {
     std::lock_guard<std::mutex> lock(this->mutex);
-    return this->credentials;
+    const auto found = this->credentials.find(connectionId);
+    return found == this->credentials.end() ? SmbConfig() : found->second;
 }
 
-std::string SmbBridge::urlFor(const std::string& path) {
+void SmbBridge::removeConfig(const std::string& connectionId) {
+    std::lock_guard<std::mutex> lock(this->mutex);
+    this->credentials.erase(connectionId);
+}
+
+std::string SmbBridge::urlFor(const std::string& connectionId,
+                              const std::string& path) {
+    if (connectionId.empty()) return std::string();
     std::string base = this->start();
     if (base.empty()) return std::string();
-    return base + "/stream?p=" + smbEncodePath(smbNormalize(path));
+    return base + "/stream?c=" + smbEncodePath(connectionId) +
+           "&p=" + smbEncodePath(smbNormalize(path));
 }
 
 std::string SmbBridge::start() {

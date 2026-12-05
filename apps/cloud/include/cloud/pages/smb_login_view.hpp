@@ -15,10 +15,11 @@ namespace cloud {
 
 /// Enter the server / share / credentials of an SMB share. A successful test
 /// connection is the equivalent of a successful QR login: the share is saved
-/// and the page closes.
+/// and the page closes. An empty `connectionId` adds a new saved share,
+/// otherwise the existing one is edited (and prefilled).
 class SmbLoginView : public brls::Box {
 public:
-    SmbLoginView();
+    explicit SmbLoginView(const std::string& connectionId = "");
     ~SmbLoginView() override;
 
     void willAppear(bool resetState = false) override;
@@ -33,6 +34,7 @@ private:
     void refreshValues();
     void setStatus(const std::string& text, bool error);
 
+    std::string connectionId;
     SmbConfig form;
     brls::Label* values[FieldCount] = {nullptr};
     brls::View* firstRow = nullptr;

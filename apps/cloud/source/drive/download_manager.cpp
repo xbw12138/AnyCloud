@@ -39,6 +39,15 @@ namespace {
 
 const char* kHistoryFileName = "downloads.json";
 
+/// Finds the drive a stored task belongs to: by id first, then by the display
+/// name recorded by older versions.
+std::shared_ptr<DriveProvider> resolveProvider(const std::string& id,
+                                               const std::string& name) {
+    auto provider = DriveManager::instance().find(id);
+    if (!provider) provider = DriveManager::instance().findByNameOrId(name);
+    return provider;
+}
+
 }  // namespace
 
 namespace {
@@ -916,6 +925,7 @@ void DownloadManager::loadHistory() {
         auto state = std::make_shared<TaskState>();
         state->name = item.value("name", std::string());
         state->provider = item.value("provider", std::string());
+        state->providerId = item.value("provider_id", std::string());
         state->directory = item.value("directory", std::string());
         state->path = item.value("path", std::string());
         state->error = item.value("error", std::string());
@@ -937,7 +947,7 @@ void DownloadManager::loadHistory() {
         // provider is looked up again instead of leaving it dead in the list.
         if (state->kind == TransferKind::Download && !state->file.id.empty())
             state->providerRef =
-                DriveManager::instance().findByNameOrId(state->provider);
+                resolveProvider(state->providerId, state->provider);
         state->cancelled.store(true);
         state->id = this->nextId++;
         this->tasks.push_back(state);
@@ -959,6 +969,7 @@ void DownloadManager::saveHistory() {
             nlohmann::json item;
             item["name"] = task->name;
             item["provider"] = task->provider;
+            item["provider_id"] = task->providerId;
             item["directory"] = task->directory;
             item["path"] = task->path;
             item["kind"] = task->kind == TransferKind::Upload ? 1 : 0;
@@ -993,6 +1004,7 @@ uint64_t DownloadManager::start(std::shared_ptr<DriveProvider> provider,
     auto state = std::make_shared<TaskState>();
     state->name = file.name;
     state->provider = provider ? provider->name() : std::string();
+    state->providerId = provider ? provider->id() : std::string();
     state->directory = directory;
     state->providerRef = provider;
     state->file = file;
@@ -1018,6 +1030,7 @@ uint64_t DownloadManager::upload(std::shared_ptr<DriveProvider> provider,
     state->kind = TransferKind::Upload;
     state->name = name;
     state->provider = provider ? provider->name() : std::string();
+    state->providerId = provider ? provider->id() : std::string();
     state->parentId = parentId;
     state->localPath = localPath;
     state->providerRef = provider;
@@ -1400,7 +1413,7 @@ void DownloadManager::retry(uint64_t id) {
                 if (task->kind == TransferKind::Download &&
                     !task->file.id.empty())
                     task->providerRef =
-                        DriveManager::instance().findByNameOrId(task->provider);
+                        resolveProvider(task->providerId, task->provider);
                 if (!task->providerRef) return;
             }
             if (task->state == DownloadState::Queued ||

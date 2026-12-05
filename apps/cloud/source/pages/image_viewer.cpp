@@ -6,6 +6,7 @@
 
 #include <exception>
 
+#include "cloud/ui/loading_spinner.hpp"
 #include "cpr/async.h"
 #include "nxkit/http_client.hpp"
 
@@ -74,6 +75,9 @@ ImageViewer::ImageViewer(std::shared_ptr<DriveProvider> provider,
       index(index) {
     this->setAxis(brls::Axis::COLUMN);
     this->setGrow(1);
+    // A photo looks best on a neutral black canvas, and it keeps the letterbox
+    // and the loading state from flashing the theme background.
+    this->setBackgroundColor(nvgRGB(0, 0, 0));
     // Own the focus so the list cell behind us stops drawing its highlight.
     this->setFocusable(true);
     this->setHideHighlight(true);
@@ -83,10 +87,39 @@ ImageViewer::ImageViewer(std::shared_ptr<DriveProvider> provider,
     this->image->setScalingType(brls::ImageScalingType::FIT);
     this->addView(this->image);
 
-    this->statusLabel = new brls::Label();
-    this->statusLabel->setFontSize(18);
-    this->statusLabel->setMargins(12, 16, 12, 16);
-    this->addView(this->statusLabel);
+    // Waiting is shown in the middle of the picture, like the player, so the
+    // photo keeps the whole screen instead of leaving a strip at the bottom.
+    this->spinner = new LoadingSpinner();
+    this->spinner->setCaption("cloud/image/loading"_i18n);
+    this->spinner->setPositionType(brls::PositionType::ABSOLUTE);
+    this->spinner->setPositionLeftPercentage(50);
+    this->spinner->setPositionTopPercentage(50);
+    this->spinner->setTranslationX(-42);
+    this->spinner->setTranslationY(-42);
+    this->spinner->setVisibility(brls::Visibility::GONE);
+    this->addView(this->spinner);
+
+    this->errorLabel = new brls::Label();
+    this->errorLabel->setFontSize(18);
+    this->errorLabel->setHorizontalAlign(brls::HorizontalAlign::CENTER);
+    this->errorLabel->setPositionType(brls::PositionType::ABSOLUTE);
+    this->errorLabel->setPositionLeft(48);
+    this->errorLabel->setPositionRight(48);
+    this->errorLabel->setPositionTopPercentage(50);
+    this->errorLabel->setVisibility(brls::Visibility::GONE);
+    this->addView(this->errorLabel);
+
+    // Page counter, a corner overlay so it never takes layout space.
+    this->counterLabel = new brls::Label();
+    this->counterLabel->setFontSize(16);
+    this->counterLabel->setWidth(200);
+    this->counterLabel->setHorizontalAlign(brls::HorizontalAlign::RIGHT);
+    this->counterLabel->setTextColor(nvgRGBA(255, 255, 255, 170));
+    this->counterLabel->setPositionType(brls::PositionType::ABSOLUTE);
+    this->counterLabel->setPositionTop(18);
+    this->counterLabel->setPositionRight(24);
+    this->counterLabel->setVisibility(brls::Visibility::GONE);
+    this->addView(this->counterLabel);
 
     this->registerAction(
         "cloud/image/prev"_i18n, brls::BUTTON_LB,
@@ -125,7 +158,21 @@ void ImageViewer::showCurrent() {
     const size_t generation = ++this->generation;
 
     this->image->clear();
-    this->statusLabel->setText("cloud/image/loading"_i18n);
+    this->errorLabel->setVisibility(brls::Visibility::GONE);
+    this->counterLabel->setVisibility(brls::Visibility::GONE);
+
+    // Local files (SD card, downloads) are read straight from disk: their id
+    // is a filesystem path, there is no url to fetch first.
+    if (this->provider && this->provider->id() == "local") {
+        this->spinner->setVisibility(brls::Visibility::GONE);
+        this->image->setImageFromFile(file.id);
+        this->counterLabel->setText(std::to_string(this->index + 1) + " / " +
+                                    std::to_string(this->images.size()));
+        this->counterLabel->setVisibility(brls::Visibility::VISIBLE);
+        return;
+    }
+
+    this->spinner->setVisibility(brls::Visibility::VISIBLE);
 
     this->provider->downloadInfo(
         file.id,
@@ -135,8 +182,10 @@ void ImageViewer::showCurrent() {
             if (!error.empty() || url.empty()) {
                 brls::sync([this, alive, generation, error] {
                     if (!*alive || generation != this->generation) return;
-                    this->statusLabel->setText(
+                    this->spinner->setVisibility(brls::Visibility::GONE);
+                    this->errorLabel->setText(
                         error.empty() ? "cloud/image/error"_i18n : error);
+                    this->errorLabel->setVisibility(brls::Visibility::VISIBLE);
                 });
                 return;
             }
@@ -163,17 +212,21 @@ void ImageViewer::showCurrent() {
                 brls::sync([this, alive, generation, result] {
                     if (!*alive || generation != this->generation) return;
                     if (!result.ok || result.body.empty()) {
-                        this->statusLabel->setText(
+                        this->spinner->setVisibility(brls::Visibility::GONE);
+                        this->errorLabel->setText(
                             result.error.empty() ? "cloud/image/error"_i18n
                                                  : result.error);
+                        this->errorLabel->setVisibility(brls::Visibility::VISIBLE);
                         return;
                     }
                     this->image->setImageFromMem(
                         (unsigned char*)result.body.data(),
                         (int)result.body.size());
-                    this->statusLabel->setText(
+                    this->spinner->setVisibility(brls::Visibility::GONE);
+                    this->counterLabel->setText(
                         std::to_string(this->index + 1) + " / " +
                         std::to_string(this->images.size()));
+                    this->counterLabel->setVisibility(brls::Visibility::VISIBLE);
                 });
             });
         });

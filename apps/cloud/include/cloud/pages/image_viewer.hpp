@@ -14,6 +14,8 @@
 
 namespace cloud {
 
+class LoadingSpinner;
+
 class ImageViewer : public brls::Box {
 public:
     ImageViewer(std::shared_ptr<DriveProvider> provider,
@@ -32,7 +34,9 @@ private:
     size_t generation = 0;
 
     brls::Image* image = nullptr;
-    brls::Label* statusLabel = nullptr;
+    LoadingSpinner* spinner = nullptr;
+    brls::Label* errorLabel = nullptr;
+    brls::Label* counterLabel = nullptr;
 };
 
 }  // namespace cloud

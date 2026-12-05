@@ -80,6 +80,7 @@
     "play": "Play",
     "resume": "Continue watching",
     "provider_missing": "The drive this item belongs to is unavailable",
+    "connection_missing": "Connection removed",
     "remove": "Remove from recent",
     "removed": "Removed from recent",
     "clear": "Clear recent views",
@@ -284,6 +285,10 @@
     "capacity": "Storage",
     "guest": "Not signed in",
     "switch": "Switch drive",
+    "switch_account": "Switch account",
+    "add_account": "+ Add account",
+    "not_logged_in": " (not signed in)",
+    "current_account": "Account: {0}",
     "open": "Open",
     "unknown": "Unknown user",
     "login": "Sign in with QR code",
@@ -496,6 +501,9 @@
     "autoplay_detail": "Start the next episode after a 10 second countdown",
     "boot_splash": "Boot animation",
     "boot_splash_detail": "Plays a Switch-style intro on startup",
+    "auto_time_sync": "Sync internet time",
+    "auto_time_sync_detail": "Corrects the console clock on startup; turn it off to keep the console's own time",
+    "time_synced": "Internet time synced",
     "status_bar": "System status bar",
     "status_bar_detail": "Battery, network, time and button hints under the tabs",
     "section_share": "File sharing",
@@ -598,6 +606,8 @@
     "new_dir": "New folder",
     "new_dir_failed": "Could not create the folder",
     "open": "Open",
+    "play": "Play",
+    "preview": "Preview",
     "unpack": "Extract here",
     "actions": "Actions",
     "move": "Move to…",
@@ -631,8 +641,9 @@
     "success": "Connected",
     "hint": "↑/↓ Select  A Edit  X Connect  B Back",
     "edit": "Edit",
-    "configure": "Set up network share",
-    "logout_confirm": "Disconnect this share? You will have to set up the connection again"
+    "configure": "Sign in to share",
+    "login_desc": "Sign in to this share to browse its files",
+    "logout_confirm": "Sign out of this share? The account stays saved and can be signed in again anytime"
   },
   "webdav": {
     "title": "Connect WebDAV",
@@ -650,7 +661,7 @@
     "success": "Connected",
     "hint": "↑/↓ Select  A Edit  X Connect  B Back",
     "edit": "Edit",
-    "configure": "Set up WebDAV",
+    "configure": "Sign in to WebDAV",
     "logout_confirm": "Disconnect this WebDAV account? You will have to enter the address and account again"
   },
   "backup": {

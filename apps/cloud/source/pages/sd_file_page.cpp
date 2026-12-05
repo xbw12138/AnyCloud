@@ -10,15 +10,23 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "cloud/drive/local_provider.hpp"
+#include "cloud/pages/image_viewer.hpp"
 #include "cloud/pages/local_dir_page.hpp"
+#include "cloud/pages/pdf_viewer.hpp"
+#include "cloud/pages/player_page.hpp"
+#include "cloud/pages/text_reader.hpp"
 #include "cloud/ui/popup.hpp"
+#include "cloud/util/media_order.hpp"
 #include "cloud/util/partial_download.hpp"
 #include "cloud/util/unpack_flow.hpp"
 #include "cpr/async.h"
@@ -108,6 +116,27 @@ void sanitizeName(std::string& name) {
         if (c == '/' || c == '\\' || c == ':') c = '_';
 }
 
+std::string lowerExtension(const std::string& name) {
+    const size_t dot = name.find_last_of('.');
+    if (dot == std::string::npos || dot + 1 >= name.size()) return std::string();
+    std::string extension = name.substr(dot + 1);
+    for (char& c : extension) c = (char)tolower((unsigned char)c);
+    return extension;
+}
+
+/// Wraps a local path in a DriveFile so the shared player / viewer can open
+/// it: `local` providers treat the id as the path itself.
+DriveFile localFileFor(const std::string& path, const std::string& name,
+                       uint64_t size) {
+    DriveFile file;
+    file.id = path;
+    file.name = name;
+    file.size = size;
+    file.providerId = "local";
+    file.provider = "本地文件";
+    return file;
+}
+
 /// Deletes files and directories recursively; `tick` fires once per removed
 /// entry so callers can show progress, `stop` is polled to cancel the walk.
 bool removeTree(const std::string& path, bool directory,
@@ -192,6 +221,19 @@ private:
     bool directory;
 };
 
+/// Polls the open folder so a transfer that lands on the card while this page
+/// is on screen shows up without going back and entering the folder again.
+class ListingWatch : public brls::RepeatingTask {
+public:
+    explicit ListingWatch(SdFilePage* page)
+        : brls::RepeatingTask(1500), page(page) {}
+
+    void run() override { this->page->watchListing(); }
+
+private:
+    SdFilePage* page;
+};
+
 }  // namespace
 
 /// One focusable list row: glyph, name, optional size and a chevron for
@@ -199,9 +241,12 @@ private:
 class SdFileRow : public brls::Box {
 public:
     SdFileRow(const std::string& title, const std::string& detail,
-              bool directory, std::function<void()> onOpen,
+              bool directory, const std::string& openLabel,
+              std::function<void()> onOpen,
               std::function<void()> onActions)
-        : onOpen(std::move(onOpen)), onActions(std::move(onActions)) {
+        : title(title),
+          onOpen(std::move(onOpen)),
+          onActions(std::move(onActions)) {
         brls::Theme theme = brls::Application::getTheme();
 
         this->setAxis(brls::Axis::ROW);
@@ -254,7 +299,9 @@ public:
         }
 
         this->registerAction(
-            directory ? "cloud/download/enter"_i18n : "cloud/sdfile/open"_i18n,
+            directory ? "cloud/download/enter"_i18n
+                      : (openLabel.empty() ? std::string("cloud/sdfile/open"_i18n)
+                                           : openLabel),
             brls::BUTTON_A, [this](brls::View*) {
                 if (this->onOpen) this->onOpen();
                 return true;
@@ -279,6 +326,9 @@ public:
         this->refreshStyle();
     }
 
+    /// Used to find the same row again after the list was rebuilt.
+    const std::string& getName() const { return this->title; }
+
 private:
     void refreshStyle() {
         brls::Theme theme = brls::Application::getTheme();
@@ -288,6 +338,7 @@ private:
         this->setBorderThickness(focused ? 2.0f : 0.0f);
     }
 
+    std::string title;
     std::function<void()> onOpen;
     std::function<void()> onActions;
 };
@@ -313,6 +364,11 @@ size_t countTree(const std::string& path, bool directory) {
 
 SdFilePage::~SdFilePage() {
     *this->alive = false;
+    if (this->refreshTimer) {
+        this->refreshTimer->stop();
+        delete this->refreshTimer;
+        this->refreshTimer = nullptr;
+    }
 }
 
 brls::View* SdFilePage::createContentView() {
@@ -365,7 +421,8 @@ brls::View* SdFilePage::createContentView() {
     bar->addView(this->footerLabel);
 
     brls::Label* hint = new brls::Label();
-    hint->setText("X  " + brls::getStr("cloud/sdfile/actions") + "    Y  " +
+    hint->setText("A  " + brls::getStr("cloud/sdfile/open") + "    X  " +
+                  brls::getStr("cloud/sdfile/actions") + "    Y  " +
                   brls::getStr("cloud/sdfile/new_dir"));
     hint->setFontSize(14);
     hint->setTextColor(theme["cloud/text_secondary"]);
@@ -416,7 +473,70 @@ brls::View* SdFilePage::createContentView() {
                          });
 
     this->load(defaultRoot());
+    this->refreshTimer = new ListingWatch(this);
+    this->refreshTimer->start();
     return root;
+}
+
+void SdFilePage::watchListing() {
+    if (!this->isTopActivity() || this->currentDirectory.empty()) return;
+    if (this->listingSignature(this->currentDirectory) ==
+        this->currentSignature)
+        return;
+
+    // The list is rebuilt from scratch; remember where the cursor was so the
+    // user does not lose their place every time a download finishes.
+    std::string focusName;
+    if (auto* row = dynamic_cast<SdFileRow*>(
+            brls::Application::getCurrentFocus()))
+        focusName = row->getName();
+    const float offset =
+        this->scrollFrame ? this->scrollFrame->getContentOffsetY() : 0.0f;
+
+    this->load(this->currentDirectory);
+
+    if (this->scrollFrame)
+        this->scrollFrame->setContentOffsetY(offset, false);
+    if (!focusName.empty() && this->listBox) {
+        for (brls::View* child : this->listBox->getChildren()) {
+            auto* row = dynamic_cast<SdFileRow*>(child);
+            if (row && row->getName() == focusName) {
+                brls::Application::giveFocus(row);
+                break;
+            }
+        }
+    }
+}
+
+std::string SdFilePage::listingSignature(const std::string& path) const {
+    std::vector<std::string> entries;
+    if (DIR* handle = opendir(path.c_str())) {
+        while (dirent* entry = readdir(handle)) {
+            const std::string name = entry->d_name;
+            if (name == "." || name == "..") continue;
+            // Part files are invisible to the list by design; a transfer in
+            // progress must not trigger a rebuild on every byte.
+            if (isPartialDownloadName(name)) continue;
+            struct stat info;
+            if (stat(joinPath(path, name).c_str(), &info) != 0) continue;
+            entries.push_back(name + ":" + std::to_string(info.st_size));
+        }
+        closedir(handle);
+    }
+    std::sort(entries.begin(), entries.end());
+    std::string signature;
+    for (const std::string& entry : entries) {
+        signature += entry;
+        signature.push_back('\n');
+    }
+    return signature;
+}
+
+bool SdFilePage::isTopActivity() const {
+    std::vector<brls::Activity*> activities =
+        brls::Application::getActivitiesStack();
+    return !activities.empty() &&
+           activities.back() == const_cast<SdFilePage*>(this);
 }
 
 void SdFilePage::load(const std::string& rawPath) {
@@ -437,14 +557,15 @@ void SdFilePage::load(const std::string& rawPath) {
 
     SdFileRow* newDir = new SdFileRow(
         "+  " + brls::getStr("cloud/sdfile/new_dir"), std::string(), true,
-        [this] { this->promptNewDir(); }, nullptr);
+        std::string(), [this] { this->promptNewDir(); }, nullptr);
     this->listBox->addView(newDir);
     brls::View* firstRow = newDir;
 
     if (!isRoot(path)) {
         const std::string parent = parentOf(path);
         SdFileRow* up = new SdFileRow(
-            "..", parent, true, [this, parent] { this->load(parent); }, nullptr);
+            "..", parent, true, std::string(),
+            [this, parent] { this->load(parent); }, nullptr);
         this->listBox->addView(up);
     }
 
@@ -481,21 +602,43 @@ void SdFilePage::load(const std::string& rawPath) {
         if (visited++ >= (size_t)kMaxEntries) break;
         const std::string full = joinPath(path, name);
         SdFileRow* row = new SdFileRow(
-            name, std::string(), true, [this, full] { this->load(full); },
+            name, std::string(), true, std::string(),
+            [this, full] { this->load(full); },
             [this, full, name] { this->showActions(full, name, true); });
         this->listBox->addView(row);
     }
+    // Keep every file of the folder: the player queues the sibling episodes /
+    // tracks, so it must not be limited to the rows that are drawn.
+    this->currentFiles.clear();
     for (const auto& entry : files) {
+        if (this->currentFiles.size() >= (size_t)kMaxEntries) break;
+        this->currentFiles.push_back(localFileFor(
+            joinPath(path, entry.first), entry.first, entry.second));
+    }
+    for (const DriveFile& file : this->currentFiles) {
         if (visited++ >= (size_t)kMaxEntries) break;
-        const std::string full = joinPath(path, entry.first);
+        const std::string extension = lowerExtension(file.name);
+        const MediaKind kind = file.mediaKind();
+        // Media previews on A, like the cloud drive list; everything else
+        // still opens the action sheet.
+        const bool previewable =
+            kind != MediaKind::None || extension == "zip" ||
+            extension == "epub" || extension == "txt" || extension == "md" ||
+            extension == "markdown" || extension == "pdf";
+        std::string openLabel;
+        if (kind == MediaKind::Video || kind == MediaKind::Audio)
+            openLabel = "cloud/sdfile/play"_i18n;
+        else if (kind == MediaKind::Image)
+            openLabel = "cloud/sdfile/preview"_i18n;
         SdFileRow* row = new SdFileRow(
-            entry.first, formatSize(entry.second), false,
-            [this, full, name = entry.first] {
-                this->showActions(full, name, false);
+            file.name, formatSize(file.size), false, openLabel,
+            [this, file, previewable] {
+                if (previewable)
+                    this->openFile(file.id, file.name);
+                else
+                    this->showActions(file.id, file.name, false);
             },
-            [this, full, name = entry.first] {
-                this->showActions(full, name, false);
-            });
+            [this, file] { this->showActions(file.id, file.name, false); });
         this->listBox->addView(row);
     }
 
@@ -515,6 +658,7 @@ void SdFilePage::load(const std::string& rawPath) {
         this->scrollFrame->setContentOffsetY(0, false);
         this->scrollFrame->invalidate();
     }
+    this->currentSignature = this->listingSignature(path);
     if (firstRow) brls::Application::giveFocus(firstRow);
 }
 
@@ -605,6 +749,90 @@ void SdFilePage::promptNewDir() {
             this->load(current);
         },
         "cloud/sdfile/new_dir"_i18n, "", 64);
+}
+
+void SdFilePage::openFile(const std::string& path, const std::string& name) {
+    DriveFile file = localFileFor(path, name, 0);
+    for (const DriveFile& entry : this->currentFiles) {
+        if (entry.id == path) {
+            file = entry;
+            break;
+        }
+    }
+
+    const MediaKind kind = file.mediaKind();
+    if (kind == MediaKind::Video || kind == MediaKind::Audio) {
+        this->playLocal(file, kind);
+        return;
+    }
+    if (kind == MediaKind::Image) {
+        // Same-folder photos become the paging queue, like the cloud viewer.
+        std::vector<DriveFile> images;
+        size_t start = 0;
+        for (const DriveFile& entry : this->currentFiles) {
+            if (entry.mediaKind() != MediaKind::Image) continue;
+            if (entry.id == file.id) start = images.size();
+            images.push_back(entry);
+        }
+        if (images.empty()) {
+            images.push_back(file);
+            start = 0;
+        }
+        auto provider = std::make_shared<LocalDriveProvider>();
+        brls::Application::pushActivity(
+            new brls::Activity(new ImageViewer(provider, std::move(images), start)));
+        return;
+    }
+
+    const std::string extension = lowerExtension(name);
+    // Archives keep the action sheet: extracting is a choice, not a preview.
+    if (extension == "zip") {
+        this->showActions(path, name, false);
+        return;
+    }
+    if (extension == "epub" || extension == "txt" || extension == "md" ||
+        extension == "markdown") {
+        brls::Application::pushActivity(
+            new brls::Activity(new TextReaderPage(path)));
+        return;
+    }
+    if (extension == "pdf") {
+#ifdef CLOUD_HAS_MUPDF
+        brls::Application::pushActivity(
+            new brls::Activity(new PdfViewerPage(path)));
+#else
+        brls::Application::notify("cloud/pdf/unsupported"_i18n);
+#endif
+        return;
+    }
+    this->showActions(path, name, false);
+}
+
+void SdFilePage::playLocal(const DriveFile& file, MediaKind kind) {
+    // Queue the rest of the folder so the next episode / track starts by
+    // itself, mirroring the cloud file list.
+    std::vector<DriveFile> playlist;
+    size_t start = 0;
+    for (const DriveFile& entry : this->currentFiles) {
+        if (entry.mediaKind() != kind) continue;
+        if (entry.id == file.id) start = playlist.size();
+        playlist.push_back(entry);
+    }
+    if (playlist.empty()) {
+        playlist.push_back(file);
+        start = 0;
+    } else if (kind == MediaKind::Video) {
+        // Episode order, not the listing order: "S01E10" must not land before
+        // "S01E02".
+        const PlaylistOrder order = orderPlaylist(playlist, file.id);
+        start = order.index;
+        logPlaylistOrder("sd_file", playlist, order.episodes);
+    }
+
+    auto provider = std::make_shared<LocalDriveProvider>();
+    brls::Application::pushActivity(new brls::Activity(
+        new PlayerPage(provider, std::move(playlist), start,
+                       kind == MediaKind::Audio)));
 }
 
 void SdFilePage::showActions(const std::string& path, const std::string& name,

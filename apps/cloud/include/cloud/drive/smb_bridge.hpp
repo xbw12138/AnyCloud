@@ -6,6 +6,7 @@
 #pragma once
 
 #include <condition_variable>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -14,20 +15,23 @@
 
 namespace cloud {
 
-/// Serves the active SMB share on 127.0.0.1 so every player/viewer that talks
-/// http (mpv, libcurl based downloader, image and document viewers) can read
-/// the file with plain Range requests.
+/// Serves saved SMB shares on 127.0.0.1 so every player/viewer that talks http
+/// (mpv, libcurl based downloader, image and document viewers) can read the
+/// file with plain Range requests. The stream url carries the connection id,
+/// so several shares can be served side by side.
 class SmbBridge {
 public:
     static SmbBridge& instance();
 
-    /// Replaces the credentials used by incoming requests.
-    void setConfig(const SmbConfig& config);
-    SmbConfig config() const;
+    /// Replaces the credentials used by incoming requests of one share.
+    void setConfig(const std::string& connectionId, const SmbConfig& config);
+    SmbConfig config(const std::string& connectionId) const;
+    void removeConfig(const std::string& connectionId);
 
     /// Playable url for a path inside the share. Empty when the server could
     /// not be started.
-    std::string urlFor(const std::string& path);
+    std::string urlFor(const std::string& connectionId,
+                       const std::string& path);
 
     /// Starts the listener if needed and returns its base url (empty when it
     /// could not be started). Cheap after the first call, so the share form
@@ -48,7 +52,7 @@ private:
 
     mutable std::mutex mutex;
     std::condition_variable ready;
-    SmbConfig credentials;
+    std::map<std::string, SmbConfig> credentials;
     std::string base;
     bool starting = false;
     bool finished = false;

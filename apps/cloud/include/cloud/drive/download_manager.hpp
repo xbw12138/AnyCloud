@@ -67,6 +67,9 @@ private:
         uint64_t id = 0;
         std::string name;
         std::string provider;
+        /// Id of the drive the task belongs to; survives renames and tells
+        /// SMB shares with the same display name apart.
+        std::string providerId;
         std::string directory;
         std::string path;
         uint64_t received = 0;

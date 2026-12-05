@@ -5,15 +5,18 @@
 #include "cloud/pages/profile_page.hpp"
 
 #include <algorithm>
+#include <vector>
 
 #include <borealis/core/touch/tap_gesture.hpp>
 #include <cpr/async.h>
 
+#include "cloud/drive/connection_store.hpp"
 #include "cloud/drive/drive_manager.hpp"
 #include "cloud/main_activity.hpp"
 #include "cloud/pages/info_page.hpp"
 #include "cloud/pages/login_page.hpp"
 #include "cloud/pages/settings_page.hpp"
+#include "cloud/pages/smb_login_view.hpp"
 #include "nxkit/http_client.hpp"
 
 #ifndef NXKIT_APP_VERSION
@@ -44,6 +47,17 @@ std::string firstCharacter(const std::string& text) {
     size_t end = 1;
     while (end < text.size() && (text[end] & 0xC0) == 0x80) end++;
     return text.substr(0, end);
+}
+
+/// Pushes the share form as a standalone page: used to add a first share when
+/// the drive does not exist yet, or to add another one from the account list.
+void openSmbForm(const std::string& connectionId = "") {
+    brls::Box* page = new brls::Box(brls::Axis::COLUMN);
+    page->setGrow(1);
+    page->setAlignItems(brls::AlignItems::CENTER);
+    page->setJustifyContent(brls::JustifyContent::CENTER);
+    page->addView(new SmbLoginView(connectionId));
+    brls::Application::pushActivity(new brls::Activity(page));
 }
 
 }  // namespace
@@ -431,6 +445,14 @@ void ProfilePage::build() {
     this->refreshTile->setMarginRight(16);
     actions->addView(this->refreshTile);
 
+    this->switchTile =
+        new ActionTile("cloud/profile/switch_account"_i18n,
+                       [this] { this->openAccountPicker(); });
+    this->switchTile->setWidth(0);
+    this->switchTile->setGrow(1);
+    this->switchTile->setMarginRight(16);
+    actions->addView(this->switchTile);
+
     this->accountTile =
         new ActionTile("cloud/profile/logout"_i18n, [this] {
             if (this->loggedIn)
@@ -578,18 +600,23 @@ void ProfilePage::applyAccount() {
     this->switchButton->setVisibility(multipleProviders
                                           ? brls::Visibility::VISIBLE
                                           : brls::Visibility::GONE);
+    const bool isSmb = provider->kind() == "smb";
 
     if (!this->loggedIn) {
         this->avatarLabel->setText("?");
         this->loadAvatar(std::string());
         this->nicknameLabel->setText("cloud/profile/guest"_i18n);
         this->nicknameLabel->setTextColor(theme["cloud/text_secondary"]);
-        this->memberLabel->setVisibility(brls::Visibility::GONE);
+        // The share name keeps the login button tied to a concrete account.
+        this->memberLabel->setText(
+            brls::getStr("cloud/profile/current_account", provider->name()));
+        this->memberLabel->setVisibility(isSmb ? brls::Visibility::VISIBLE
+                                               : brls::Visibility::GONE);
         this->capacityBox->setVisibility(brls::Visibility::GONE);
         this->refreshTile->setVisibility(brls::Visibility::GONE);
-        this->accountTile->setTitle(provider->id() == "smb"
+        this->accountTile->setTitle(provider->kind() == "smb"
                                         ? "cloud/smb/configure"_i18n
-                                    : provider->id() == "webdav"
+                                    : provider->kind() == "webdav"
                                         ? "cloud/webdav/configure"_i18n
                                         : "cloud/profile/login"_i18n);
         return;
@@ -603,7 +630,13 @@ void ProfilePage::applyAccount() {
     this->nicknameLabel->setText(nickname);
     this->nicknameLabel->setTextColor(theme["cloud/text"]);
 
-    if (this->account.memberType.empty()) {
+    if (isSmb) {
+        // Shares are accounts: the subtitle names the saved account the
+        // sign-in / sign-out button acts on.
+        this->memberLabel->setText(
+            brls::getStr("cloud/profile/current_account", provider->name()));
+        this->memberLabel->setVisibility(brls::Visibility::VISIBLE);
+    } else if (this->account.memberType.empty()) {
         this->memberLabel->setVisibility(brls::Visibility::GONE);
     } else {
         this->memberLabel->setText(this->account.memberType);
@@ -621,7 +654,9 @@ void ProfilePage::applyAccount() {
         this->capacityBox->setVisibility(brls::Visibility::GONE);
     }
 
-    this->refreshTile->setVisibility(brls::Visibility::VISIBLE);
+    // Refreshing only re-reads quota / profile data, which shares do not have.
+    this->refreshTile->setVisibility(isSmb ? brls::Visibility::GONE
+                                           : brls::Visibility::VISIBLE);
     this->accountTile->setTitle("cloud/profile/logout"_i18n);
 }
 
@@ -657,9 +692,9 @@ void ProfilePage::logout() {
     // The SMB share / WebDAV account has no QR step: signing out means
     // configuring the connection again, so it must not talk about scanning a
     // code.
-    std::string confirm = provider->id() == "smb"
+    std::string confirm = provider->kind() == "smb"
                               ? "cloud/smb/logout_confirm"_i18n
-                          : provider->id() == "webdav"
+                          : provider->kind() == "webdav"
                               ? "cloud/webdav/logout_confirm"_i18n
                               : "cloud/profile/logout_confirm"_i18n;
     brls::Dialog* dialog = new brls::Dialog(confirm);
@@ -682,25 +717,103 @@ void showProviderPicker(std::function<void()> onChanged) {
     auto& manager = DriveManager::instance();
     if (manager.providers().size() <= 1) return;
 
+    // One entry per drive type: saved SMB shares are accounts of "smb" and are
+    // picked from the account list instead of cluttering this menu.
+    static const char* kinds[] = {"quark", "aliyun", "115",
+                                  "baidu", "smb",   "webdav"};
     std::vector<std::string> names;
-    int selected = 0;
+    std::vector<std::shared_ptr<DriveProvider>> targets;
     auto current = manager.current();
-    for (size_t i = 0; i < manager.providers().size(); i++) {
-        names.push_back(manager.providers()[i]->name());
-        if (current && manager.providers()[i]->id() == current->id())
-            selected = (int)i;
+    int selected = 0;
+
+    for (const char* kind : kinds) {
+        auto provider = manager.findKind(kind);
+        if (!provider && std::string(kind) != "smb") continue;
+        // The SMB entry keeps its type name even when the share itself has a
+        // custom connection name.
+        names.push_back(std::string(kind) == "smb" ? "网络邻居(smb)"
+                                                   : provider->name());
+        targets.push_back(provider);
+        if (current && current->kind() == kind)
+            selected = (int)names.size() - 1;
     }
 
     brls::Dropdown* dropdown = new brls::Dropdown(
         "cloud/profile/provider"_i18n, names,
-        [onChanged](int choice) {
+        [targets, onChanged](int choice) {
+            if (choice < 0 || choice >= (int)targets.size()) return;
+            auto target = targets[choice];
+            if (!target) return;
             auto& mgr = DriveManager::instance();
-            if (choice < 0 || choice >= (int)mgr.providers().size()) return;
-            mgr.setCurrent(mgr.providers()[choice]->id());
+            if (mgr.current() && mgr.current()->id() == target->id()) return;
+            mgr.setCurrent(target->id());
             refreshProviderBadge();
             if (onChanged) onChanged();
         },
-        selected);
+        selected,
+        [targets](int choice) {
+            // Pushing from the selection callback would replace the dropdown
+            // activity instead of popping it, so the form opens here.
+            if (choice < 0 || choice >= (int)targets.size()) return;
+            if (targets[choice]) return;
+            openSmbForm();
+        });
+    brls::Application::pushActivity(new brls::Activity(dropdown));
+}
+
+void ProfilePage::openAccountPicker() {
+    auto& manager = DriveManager::instance();
+    auto current = manager.current();
+    if (!current) return;
+
+    std::vector<std::string> names;
+    // Provider id per row; rows without an id are the "add account" action.
+    std::vector<std::string> ids;
+    int selected = 0;
+
+    const std::string notLoggedIn = "cloud/profile/not_logged_in"_i18n;
+    if (current->kind() == "smb") {
+        const auto connections = ConnectionStore::instance().byProvider("smb");
+        for (size_t i = 0; i < connections.size(); i++) {
+            // Each share is an account; its sign-in state is part of the row,
+            // so switching to a signed-out share is not a surprise.
+            const bool signedOut =
+                ConnectionStore::instance().smbSignedOut(connections[i].id);
+            names.push_back("smb:" + connections[i].name +
+                            (signedOut ? notLoggedIn : std::string()));
+            ids.push_back("smb:" + connections[i].id);
+            if (ids.back() == current->id()) selected = (int)i;
+        }
+    } else {
+        // Cloud drives hold a single account: show it, logged in or not.
+        std::string label = this->loggedIn && !this->account.nickname.empty()
+                                ? this->account.nickname
+                                : current->name();
+        if (!this->loggedIn) label += notLoggedIn;
+        names.push_back(label);
+        ids.push_back(current->id());
+    }
+    names.push_back("cloud/profile/add_account"_i18n);
+
+    brls::Dropdown* dropdown = new brls::Dropdown(
+        "cloud/profile/switch_account"_i18n, names,
+        [ids](int choice) {
+            if (choice < 0 || choice >= (int)ids.size()) return;
+            auto& mgr = DriveManager::instance();
+            if (mgr.current() && mgr.current()->id() == ids[choice]) return;
+            mgr.setCurrent(ids[choice]);
+            refreshProviderBadge();
+        },
+        selected,
+        [this, alive = this->alive, current, ids](int choice) {
+            if (!*alive) return;
+            if (choice != (int)ids.size()) return;
+            // The account list is scoped to this drive type.
+            if (current->kind() == "smb")
+                openSmbForm();
+            else
+                brls::Application::pushActivity(new LoginPage());
+        });
     brls::Application::pushActivity(new brls::Activity(dropdown));
 }
 

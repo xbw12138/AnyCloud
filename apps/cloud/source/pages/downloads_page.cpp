@@ -625,6 +625,11 @@ void DownloadPage::refresh() {
         brls::Application::giveFocus(this->rows.front().card);
 }
 
+void DownloadPage::focusFirstRow() {
+    if (this->rows.empty() || !this->isTopActivity()) return;
+    brls::Application::giveFocus(this->rows.front().card);
+}
+
 void DownloadPage::applyTabRoutes() {
     brls::View* tabItem = this->activeTabItem();
     if (!tabItem || this->rows.empty()) return;

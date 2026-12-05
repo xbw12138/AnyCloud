@@ -7,6 +7,7 @@
 #include <mutex>
 #include <string>
 
+#include "cloud/drive/connection_store.hpp"
 #include "cloud/drive/drive_provider.hpp"
 #include "cloud/drive/smb_session.hpp"
 
@@ -15,11 +16,24 @@ namespace cloud {
 /// A windows/Samba share mounted through libsmb2. File ids are the absolute
 /// path inside the share ("/" is the share root), which keeps rename, move and
 /// delete trivial. Playback goes through SmbBridge, a localhost http server.
+/// One instance is created per saved connection.
 class SmbDrive : public DriveProvider {
 public:
-    std::string id() const override { return "smb"; }
-    std::string name() const override { return "网络邻居(smb)"; }
+    explicit SmbDrive(const Connection& connection)
+        : connection(connection) {}
+
+    std::string id() const override { return "smb:" + connection.id; }
+    std::string kind() const override { return "smb"; }
+    // Shares are labelled with their type so they cannot be mistaken for a
+    // cloud account with the same name.
+    std::string name() const override {
+        return connection.name.empty() ? "网络邻居(smb)"
+                                       : "smb:" + connection.name;
+    }
     std::string rootId() const override { return "/"; }
+
+    /// Saved connection this drive belongs to.
+    const std::string& connectionId() const { return connection.id; }
 
     void loadCredentials() override;
     bool isLoggedIn() const override;
@@ -66,13 +80,12 @@ public:
 
     /// Credentials snapshot, safe to read from any thread.
     SmbConfig config() const;
-    /// Persists and activates a share that was just verified by the UI.
-    void applyConfig(const SmbConfig& config);
 
 private:
     /// "not logged in" makes the UI route back to the share form.
     std::string loginError() const;
 
+    Connection connection;
     mutable std::mutex mutex;
     SmbConfig credentials;
     bool configured = false;
