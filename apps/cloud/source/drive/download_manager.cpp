@@ -114,6 +114,13 @@ std::string asciiName(const std::string& name) {
     return out;
 }
 
+/// True when the name has any byte outside 7-bit ASCII.
+bool hasNonAscii(const std::string& name) {
+    for (unsigned char c : name)
+        if (c >= 0x80) return true;
+    return false;
+}
+
 std::string joinPath(const std::string& dir, const std::string& name) {
     if (dir.empty()) return name;
     if (dir.back() == '/') return dir + name;
@@ -1169,9 +1176,21 @@ void DownloadManager::launch(const std::shared_ptr<TaskState>& state) {
             // A task retried after a failure keeps its destination while the
             // part file is still on the card, so the resume state lines up with
             // the bytes already downloaded.
-            std::string path = hasResumePart(state->path)
-                                   ? state->path
-                                   : uniquePath(joinPath(dir, sanitizeName(name)));
+            std::string path;
+            if (hasResumePart(state->path)) {
+                path = state->path;
+            } else {
+                std::string fileName = sanitizeName(name);
+#ifdef __SWITCH__
+                // FatFs happily opens and renames a non-ASCII name, but
+                // readdir() does not hand it back, so the file would be
+                // invisible in the SD browser (and in upload pickers) even
+                // though it sits on the card. Keep the original title for
+                // display, store it under an ASCII name.
+                if (hasNonAscii(fileName)) fileName = asciiName(name);
+#endif
+                path = uniquePath(joinPath(dir, fileName));
+            }
             {
                 std::lock_guard<std::mutex> lock(
                     DownloadManager::instance().mutex);

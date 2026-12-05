@@ -137,6 +137,37 @@ DriveFile localFileFor(const std::string& path, const std::string& name,
     return file;
 }
 
+/// Diagnostic log for the directory listing. FatFs reports a few names in a
+/// way the browser cannot use (they open by full path yet never come back from
+/// readdir), so the raw bytes of unusual entries are recorded here.
+void sdLog(const std::string& line) {
+#ifdef __SWITCH__
+    FILE* file = fopen("sdmc:/switch/nxkit/sd_page.log", "a");
+#else
+    FILE* file = fopen("/tmp/sd_page.log", "a");
+#endif
+    if (!file) return;
+    fprintf(file, "%s\n", line.c_str());
+    fclose(file);
+}
+
+std::string hexOf(const std::string& name) {
+    static const char* digits = "0123456789abcdef";
+    std::string out;
+    out.reserve(name.size() * 2);
+    for (unsigned char c : name) {
+        out.push_back(digits[c >> 4]);
+        out.push_back(digits[c & 0x0F]);
+    }
+    return out;
+}
+
+bool hasNonAsciiByte(const std::string& name) {
+    for (unsigned char c : name)
+        if (c >= 0x80) return true;
+    return false;
+}
+
 /// Deletes files and directories recursively; `tick` fires once per removed
 /// entry so callers can show progress, `stop` is polled to cancel the walk.
 bool removeTree(const std::string& path, bool directory,
@@ -518,8 +549,12 @@ std::string SdFilePage::listingSignature(const std::string& path) const {
             // progress must not trigger a rebuild on every byte.
             if (isPartialDownloadName(name)) continue;
             struct stat info;
-            if (stat(joinPath(path, name).c_str(), &info) != 0) continue;
-            entries.push_back(name + ":" + std::to_string(info.st_size));
+            const std::string full = joinPath(path, name);
+            const bool sized = stat(full.c_str(), &info) == 0;
+            // Entries whose size cannot be read still belong to the listing;
+            // skipping them here hid files the browser was showing.
+            entries.push_back(name + ":" +
+                              std::to_string(sized ? info.st_size : 0));
         }
         closedir(handle);
     }
@@ -571,24 +606,42 @@ void SdFilePage::load(const std::string& rawPath) {
 
     std::vector<std::string> dirs;
     std::vector<std::pair<std::string, uint64_t>> files;
+    size_t entryCount = 0;
     if (DIR* handle = opendir(path.c_str())) {
         while (dirent* entry = readdir(handle)) {
             std::string name = entry->d_name;
             if (name == "." || name == "..") continue;
             if (isPartialDownloadName(name)) continue;
+            entryCount++;
             const std::string full = joinPath(path, name);
             struct stat info;
+            const int statResult = stat(full.c_str(), &info);
+            if (hasNonAsciiByte(name) || statResult != 0)
+                sdLog("entry dir=" + path + " name=" + hexOf(name) +
+                      " len=" + std::to_string(name.size()) +
+                      " d_type=" + std::to_string((int)entry->d_type) +
+                      " stat=" + std::to_string(statResult));
             bool directory = entry->d_type == DT_DIR;
             if (entry->d_type == DT_UNKNOWN || entry->d_type == DT_LNK)
                 directory = isDirectory(full);
             if (directory) {
                 dirs.push_back(name);
-            } else if (stat(full.c_str(), &info) == 0 && S_ISREG(info.st_mode)) {
-                files.push_back({name, (uint64_t)info.st_size});
+            } else {
+                // Never drop a non-directory entry just because its size could
+                // not be read: on FatFs that made some files silently vanish
+                // from the browser while still sitting on the card.
+                const uint64_t size =
+                    statResult == 0 && S_ISREG(info.st_mode)
+                        ? (uint64_t)info.st_size
+                        : 0;
+                files.push_back({name, size});
             }
         }
         closedir(handle);
     }
+    if (entryCount != dirs.size() + files.size())
+        sdLog("load dir=" + path + " readdir=" + std::to_string(entryCount) +
+              " kept=" + std::to_string(dirs.size() + files.size()));
     std::sort(dirs.begin(), dirs.end(),
               [](const std::string& a, const std::string& b) {
                   return strcasecmp(a.c_str(), b.c_str()) < 0;
