@@ -13,6 +13,7 @@
 #include "cloud/drive/smb_drive.hpp"
 #include "cloud/pages/smb_login_view.hpp"
 #include "cloud/pages/webdav_login_view.hpp"
+#include "cloud/ui/now_playing_overlay.hpp"
 #include "cloud/util/error_log.hpp"
 #include "nxkit/http_client.hpp"
 #include "nxkit/ui/qr_login_view.hpp"
@@ -24,6 +25,16 @@ namespace cloud {
 namespace {
 
 const int kPollPeriodMs = 1500;
+
+/// Mobile app the QR code has to be scanned with. The provider display names
+/// carry "网盘", while the apps are simply 夸克 / 百度网盘 / 阿里云盘 / 115.
+std::string qrAppName(const std::shared_ptr<DriveProvider>& provider) {
+    if (!provider) return std::string();
+    const std::string id = provider->id();
+    if (id == "quark") return "夸克";
+    if (id == "115") return "115";
+    return provider->name();
+}
 
 // Temporary on-device diagnostics, same file the QR view logs to.
 void logDebug(const char* line) {
@@ -70,6 +81,7 @@ brls::View* LoginPage::createContentView() {
                 connectionId = smb->connectionId();
             page->addView(new SmbLoginView(connectionId));
         }
+        attachNowPlayingOverlay(page);
         return page;
     }
 
@@ -103,6 +115,7 @@ brls::View* LoginPage::createContentView() {
     // pushActivity() only focuses the content view itself, not a focusable
     // child, so move the focus into the page once it is laid out.
     brls::sync([view = this->qrView] { brls::Application::giveFocus(view); });
+    attachNowPlayingOverlay(box);
     return box;
 }
 
@@ -118,10 +131,11 @@ void LoginPage::requestQr() {
     this->qrView->showLoading("cloud/login/requesting"_i18n);
 
     auto provider = DriveManager::instance().current();
-    provider->qrToken([this, alive = this->alive, provider](const std::string& content,
-                                                            const std::string& token,
-                                                            const std::string& error) {
-        brls::sync([this, alive, provider, content, token, error] {
+    const std::string appName = qrAppName(provider);
+    provider->qrToken([this, alive = this->alive, provider, appName](
+                          const std::string& content, const std::string& token,
+                          const std::string& error) {
+        brls::sync([this, alive, provider, appName, content, token, error] {
             if (!*alive) return;
             if (!error.empty() || content.empty()) {
                 ErrorLog::instance().write(
@@ -132,22 +146,25 @@ void LoginPage::requestQr() {
             }
             this->qrTokenValue = token;
             if (provider->qrContentIsImage()) {
-                this->loadQrImage(content);
+                this->loadQrImage(content, appName);
             } else {
                 this->qrView->setQrContent(content);
-                this->qrView->setStatus("cloud/login/scan"_i18n);
+                this->qrView->setStatus(brls::getStr(
+                    "cloud/login/scan_app", appName));
             }
             this->startPolling();
         });
     });
 }
 
-void LoginPage::loadQrImage(const std::string& url) {
-    cpr::async([this, alive = this->alive, url] {
+void LoginPage::loadQrImage(const std::string& url,
+                            const std::string& appName) {
+    cpr::async([this, alive = this->alive, url, appName] {
         nxkit::HttpClient client;
         client.setTimeout(15000);
         nxkit::HttpResult result = client.get(url);
-        brls::sync([this, alive, body = result.body, ok = result.ok] {
+        brls::sync([this, alive, appName, body = result.body,
+                    ok = result.ok] {
             if (!*alive) return;
             if (!ok || body.empty()) {
                 this->qrView->setStatus("cloud/login/failed"_i18n);
@@ -155,7 +172,8 @@ void LoginPage::loadQrImage(const std::string& url) {
                 return;
             }
             this->qrView->setQrImage(body);
-            this->qrView->setStatus("cloud/login/scan"_i18n);
+            this->qrView->setStatus(
+                brls::getStr("cloud/login/scan_app", appName));
         });
     });
 }
@@ -177,10 +195,12 @@ void LoginPage::checkQr() {
     if (this->finished || this->qrTokenValue.empty()) return;
 
     auto provider = DriveManager::instance().current();
+    const std::string appName = qrAppName(provider);
     provider->qrPoll(
         this->qrTokenValue,
-        [this, alive = this->alive](QrStatus status, const std::string& error) {
-            brls::sync([this, alive, status, error] {
+        [this, alive = this->alive, appName](QrStatus status,
+                                             const std::string& error) {
+            brls::sync([this, alive, appName, status, error] {
                 if (!*alive) return;
                 {
                     char line[160];
@@ -196,7 +216,8 @@ void LoginPage::checkQr() {
                         this->qrView->setStatus("cloud/login/waiting"_i18n);
                         break;
                     case QrStatus::Scanned:
-                        this->qrView->setStatus("cloud/login/scanned"_i18n);
+                        this->qrView->setStatus(brls::getStr(
+                            "cloud/login/scanned_app", appName));
                         break;
                     case QrStatus::Expired:
                         this->stopPolling();

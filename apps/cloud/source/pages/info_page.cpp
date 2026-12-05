@@ -13,6 +13,7 @@
 #include <borealis/core/thread.hpp>
 #include <borealis/views/image.hpp>
 
+#include "cloud/ui/now_playing_overlay.hpp"
 #include "cloud/update_check.hpp"
 
 #ifndef NXKIT_APP_VERSION
@@ -1326,6 +1327,9 @@ brls::View* InfoPage::createContentView() {
             brls::Application::giveFocus(focusTarget);
         });
     }
+
+    // Background music keeps playing here: show the "now playing" pill.
+    attachNowPlayingOverlay(root);
 
     return root;
 }

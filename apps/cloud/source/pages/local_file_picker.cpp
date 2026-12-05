@@ -14,6 +14,7 @@
 #include <memory>
 #include <vector>
 
+#include "cloud/ui/now_playing_overlay.hpp"
 #include "cloud/util/partial_download.hpp"
 
 using namespace brls::literals;
@@ -361,6 +362,7 @@ brls::View* LocalFilePickerPage::createContentView() {
     if (stat(start.c_str(), &info) != 0 || !S_ISDIR(info.st_mode))
         start = defaultRoot();
     this->load(start);
+    attachNowPlayingOverlay(root);
     return root;
 }
 

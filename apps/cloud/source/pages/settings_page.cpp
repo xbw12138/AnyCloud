@@ -29,6 +29,7 @@
 #include "cloud/pages/sd_file_page.hpp"
 #include "cloud/pages/screenshot_page.hpp"
 #include "cloud/pages/tv_page.hpp"
+#include "cloud/ui/now_playing_overlay.hpp"
 #include "cloud/ui/popup.hpp"
 #include "cloud/ui/qr_view.hpp"
 #include "cloud/update_check.hpp"
@@ -1345,6 +1346,9 @@ brls::View* SettingsPage::createContentView() {
 
     brls::View* first = hwdecRow;
     brls::sync([first] { brls::Application::giveFocus(first); });
+
+    // Background music keeps playing here: show the "now playing" pill.
+    attachNowPlayingOverlay(root);
 
     return root;
 }

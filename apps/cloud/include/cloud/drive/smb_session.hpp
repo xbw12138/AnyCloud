@@ -20,8 +20,15 @@ struct SmbConfig {
     std::string user;
     std::string password;
 
-    bool valid() const { return !server.empty() && !share.empty(); }
+    bool valid() const { return !server.empty(); }
 };
+
+/// Splits a drive path into the share it belongs to and the path inside that
+/// share. A configured share (normal mode) keeps every path inside it; with an
+/// empty share (browse mode) the first path component names the share and "/"
+/// means "list the shares".
+bool smbSplitShare(const SmbConfig& config, const std::string& path,
+                   std::string& share, std::string& inner);
 
 /// One directory entry of a share.
 struct SmbEntry {
@@ -70,6 +77,9 @@ public:
     /// Lists a directory. "." / ".." are skipped, order is server side.
     bool list(const std::string& dirPath, std::vector<SmbEntry>& entries,
               std::string& error);
+    /// Enumerates the server's disk shares. Only valid right after connect()
+    /// on a config without a share (the session is then attached to IPC$).
+    bool enumShares(std::vector<SmbEntry>& entries, std::string& error);
     bool stat(const std::string& path, SmbEntry& entry, std::string& error);
 
     /// Opens a file for reading and reports its size. Null on failure.

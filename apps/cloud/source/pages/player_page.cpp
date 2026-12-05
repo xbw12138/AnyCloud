@@ -15,6 +15,7 @@
 #include <random>
 
 #include <borealis/core/thread.hpp>
+#include <stb_image.h>
 
 #ifdef __SWITCH__
 #include <switch.h>
@@ -28,7 +29,9 @@
 #include "cloud/util/error_log.hpp"
 #include "cloud/util/trace_log.hpp"
 #include "cloud/util/http_headers.hpp"
+#include "cloud/util/live_asr.hpp"
 #include "cloud/util/media_order.hpp"
+#include "cloud/util/music_meta.hpp"
 #include "cloud/util/range_relay.hpp"
 #include "cloud/util/text_encoding.hpp"
 #include "cpr/async.h"
@@ -165,12 +168,70 @@ public:
 
     void setHint(std::string value) { this->hint = std::move(value); }
 
+    struct LyricLine {
+        double time = 0;
+        std::string text;
+    };
+
+    /// Synced lyrics from LRCLIB; an empty string clears them.
+    void setLyrics(const std::string& lrc) {
+        this->lyrics.clear();
+        if (!lrc.empty()) parseLrc(lrc, this->lyrics);
+        this->invalidate();
+    }
+
+    /// Track text around the record: title / artist under it, the album above
+    /// and one technical line (codec, sample rate, bitrate, size) below.
+    /// `loaded=false` only shows what the file name already tells us; the
+    /// technical line and the store lookup arrive later.
+    void setTrackInfo(std::string titleValue, std::string artistValue,
+                      std::string albumValue, std::string detailValue,
+                      bool loaded = true) {
+        this->trackTitle = std::move(titleValue);
+        this->trackArtist = std::move(artistValue);
+        this->album = std::move(albumValue);
+        this->detail = std::move(detailValue);
+        this->hasTrackInfo = true;
+        this->detailsLoaded = loaded;
+        this->invalidate();
+    }
+
+    /// Store lookup finished: fill the gaps the tags left and paint the cover
+    /// inside the record label.
+    void applyMeta(const std::string& albumValue, const std::string& year,
+                   const std::string& coverPathValue) {
+        if (!albumValue.empty() &&
+            this->album.find(albumValue) == std::string::npos) {
+            this->album = albumValue;
+            if (!year.empty()) this->album += "  ·  " + year;
+        } else if (!year.empty() &&
+                   this->album.find(year) == std::string::npos) {
+            this->album += (this->album.empty() ? "" : "  ·  ") + year;
+        }
+        if (!coverPathValue.empty()) this->coverPath = coverPathValue;
+        this->invalidate();
+    }
+
+    /// A new file starts before its metadata is read.
+    void resetTrackInfo() {
+        this->coverPath.clear();
+        this->detailsLoaded = false;
+        this->album.clear();
+        this->detail.clear();
+        this->lyrics.clear();
+        this->invalidate();
+    }
+
+    bool hasDetails() const { return this->detailsLoaded; }
+
     void draw(NVGcontext* vg, float x, float y, float width, float height,
               brls::Style style, brls::FrameContext* ctx) override {
         if (width <= 0 || height <= 0) return;
         nvgFontFaceId(vg, brls::Application::getDefaultFont());
         this->drawBackdrop(vg, x, y, width, height);
         this->drawDisc(vg, x, y, width, height);
+        this->drawTrackInfo(vg, x, y, width, height);
+        this->drawSpectrum(vg, x, y, width, height);
         this->drawQueue(vg, x, y, width, height);
         this->drawFooter(vg, x, y, width, height);
     }
@@ -182,6 +243,51 @@ private:
         char buf[16];
         snprintf(buf, sizeof(buf), "%02d:%02d", total / 60, total % 60);
         return buf;
+    }
+
+    /// 20x20 average of the cover, uploaded once and stretched across the
+    /// stage: the GPU's bilinear filter turns it into a soft frosted backdrop.
+    int buildBlurTexture(NVGcontext* vg, const std::string& path) {
+        int width = 0, height = 0, channels = 0;
+        stbi_uc* pixels =
+            stbi_load(path.c_str(), &width, &height, &channels, 3);
+        if (!pixels || width <= 0 || height <= 0) {
+            if (pixels) stbi_image_free(pixels);
+            return 0;
+        }
+
+        const int size = 20;
+        std::vector<unsigned char> rgba(size * size * 4);
+        for (int y = 0; y < size; y++) {
+            for (int x = 0; x < size; x++) {
+                const int x0 = x * width / size;
+                const int y0 = y * height / size;
+                int x1 = (x + 1) * width / size;
+                int y1 = (y + 1) * height / size;
+                if (x1 <= x0) x1 = x0 + 1;
+                if (y1 <= y0) y1 = y0 + 1;
+                unsigned sum[3] = {0, 0, 0};
+                unsigned count = 0;
+                for (int sy = y0; sy < y1; sy++) {
+                    for (int sx = x0; sx < x1; sx++) {
+                        const unsigned char* p =
+                            pixels + ((size_t)sy * width + sx) * 3;
+                        sum[0] += p[0];
+                        sum[1] += p[1];
+                        sum[2] += p[2];
+                        count++;
+                    }
+                }
+                if (count == 0) count = 1;
+                unsigned char* out = &rgba[((size_t)y * size + x) * 4];
+                out[0] = (unsigned char)(sum[0] / count);
+                out[1] = (unsigned char)(sum[1] / count);
+                out[2] = (unsigned char)(sum[2] / count);
+                out[3] = 255;
+            }
+        }
+        stbi_image_free(pixels);
+        return nvgCreateImageRGBA(vg, size, size, 0, rgba.data());
     }
 
     /// Diagonal blue-grey to deep purple, a cool wash in the upper left, a
@@ -196,6 +302,31 @@ private:
         nvgRect(vg, x, y, width, height);
         nvgFillPaint(vg, base);
         nvgFill(vg);
+
+        // Frosted cover behind everything: a 20x20 downsample stretched over
+        // the whole page reads as a heavy blur without any shader work.
+        if (!this->coverPath.empty()) {
+            if (this->blurLoaded != this->coverPath) {
+                if (this->blurImage > 0)
+                    nvgDeleteImage(vg, this->blurImage);
+                this->blurImage = this->buildBlurTexture(vg, this->coverPath);
+                this->blurLoaded = this->coverPath;
+            }
+            if (this->blurImage > 0) {
+                NVGpaint frosted = nvgImagePattern(vg, x, y, width, height,
+                                                   0.0f, this->blurImage, 0.6f);
+                nvgBeginPath(vg);
+                nvgRect(vg, x, y, width, height);
+                nvgFillPaint(vg, frosted);
+                nvgFill(vg);
+                // Flat dark wash: keeps the queue and the labels readable on
+                // covers that are bright.
+                nvgBeginPath(vg);
+                nvgRect(vg, x, y, width, height);
+                nvgFillColor(vg, nvgRGBA(9, 10, 18, 158));
+                nvgFill(vg);
+            }
+        }
 
         NVGpaint cool = nvgRadialGradient(
             vg, x + width * 0.14f, y + height * 0.08f, 0.0f, width * 0.72f,
@@ -242,112 +373,347 @@ private:
         }
         this->last = now;
 
-        const float r = height * 0.215f;
+        const float r = height * 0.21f;
         const float cx = x + width * 0.255f;
-        const float cy = y + height * 0.545f;
+        const float cy = y + height * 0.428f;
 
+        // Soft warm halo behind the record: the disc itself is solid now, so
+        // the glow has to come from outside instead of shining through.
         NVGpaint bloom = nvgRadialGradient(
-            vg, cx, cy, r * 0.20f, r * 1.75f, nvgRGBA(152, 174, 216, 42),
-            nvgRGBA(152, 174, 216, 0));
+            vg, cx, cy, r * 0.9f, r * 1.55f, nvgRGBA(255, 122, 92, 30),
+            nvgRGBA(255, 122, 92, 0));
         nvgBeginPath(vg);
-        nvgCircle(vg, cx, cy, r * 1.75f);
+        nvgCircle(vg, cx, cy, r * 1.55f);
         nvgFillPaint(vg, bloom);
         nvgFill(vg);
+        NVGpaint cool = nvgRadialGradient(
+            vg, cx, cy, r * 0.75f, r * 1.35f, nvgRGBA(126, 152, 210, 26),
+            nvgRGBA(126, 152, 210, 0));
+        nvgBeginPath(vg);
+        nvgCircle(vg, cx, cy, r * 1.35f);
+        nvgFillPaint(vg, cool);
+        nvgFill(vg);
 
-        // Translucent vinyl: the backdrop keeps glowing through the record.
+        // Contact shadow so the disc sits on the page instead of floating.
+        NVGpaint shadow = nvgRadialGradient(
+            vg, cx, cy + r * 0.16f, r * 0.55f, r * 1.12f,
+            nvgRGBA(4, 5, 10, 150), nvgRGBA(4, 5, 10, 0));
+        nvgBeginPath(vg);
+        nvgCircle(vg, cx, cy + r * 0.16f, r * 1.12f);
+        nvgFillPaint(vg, shadow);
+        nvgFill(vg);
+
+        // Solid vinyl pressing: a dark slate that stays readable on any
+        // backdrop, with a faint light coming from the upper left.
         NVGpaint body = nvgRadialGradient(
-            vg, cx - r * 0.25f, cy - r * 0.30f, r * 0.05f, r * 1.05f,
-            nvgRGBA(33, 42, 64, 120), nvgRGBA(10, 13, 24, 178));
+            vg, cx - r * 0.32f, cy - r * 0.36f, r * 0.06f, r * 1.18f,
+            nvgRGB(38, 41, 49), nvgRGB(8, 9, 13));
         nvgBeginPath(vg);
         nvgCircle(vg, cx, cy, r);
         nvgFillPaint(vg, body);
         nvgFill(vg);
 
-        // Grooves and label rotate together.
         nvgSave(vg);
         nvgTranslate(vg, cx, cy);
         nvgRotate(vg, NVG_PI / 180.0f * this->angle);
-        for (int i = 0; i < 18; i++) {
+
+        // Fine concentric grooves: dense, hair-thin and barely there.
+        for (int i = 0; i < 52; i++) {
+            const float radius = r * (0.40f + 0.0115f * (float)i);
             nvgBeginPath(vg);
-            nvgCircle(vg, 0, 0, r * (0.36f + 0.034f * (float)i));
-            nvgStrokeColor(vg, nvgRGBA(255, 255, 255, i % 3 == 0 ? 15 : 8));
+            nvgCircle(vg, 0, 0, radius);
+            nvgStrokeColor(vg, nvgRGBA(255, 255, 255, i % 4 == 0 ? 13 : 6));
             nvgStrokeWidth(vg, 1.0f);
             nvgStroke(vg);
         }
+
+        // One soft specular band that turns with the record, so the spinning
+        // reads even though the grooves are symmetric.
         nvgBeginPath(vg);
-        nvgCircle(vg, 0, 0, r * 0.34f);
-        nvgFillColor(vg, nvgRGBA(255, 255, 255, 12));
+        nvgMoveTo(vg, r * 0.16f, -r * 0.12f);
+        nvgLineTo(vg, r * 0.98f, -r * 0.42f);
+        nvgLineTo(vg, r * 0.98f, -r * 0.14f);
+        nvgLineTo(vg, r * 0.16f, r * 0.04f);
+        nvgClosePath(vg);
+        NVGpaint sweep = nvgLinearGradient(vg, r * 0.2f, 0.0f, r, 0.0f,
+                                           nvgRGBA(255, 255, 255, 26),
+                                           nvgRGBA(255, 255, 255, 0));
+        nvgFillPaint(vg, sweep);
         nvgFill(vg);
-        nvgBeginPath(vg);
-        nvgCircle(vg, 0, 0, r * 0.34f);
-        nvgStrokeColor(vg, nvgRGBA(255, 255, 255, 20));
-        nvgStrokeWidth(vg, 1.0f);
-        nvgStroke(vg);
-        if (!this->glyph.empty()) {
-            nvgFontSize(vg, r * 0.24f);
-            nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
-            nvgFillColor(vg, nvgRGBA(255, 255, 255, 34));
-            nvgText(vg, 0, 2.0f, this->glyph.c_str(), nullptr);
-        }
         nvgRestore(vg);
 
+        // Centre label: the scraped cover when there is one, otherwise the
+        // warm press label with the title glyph. The cover turns with the
+        // record, exactly like a printed label.
+        const float labelR = r * 0.40f;
+        bool coverPainted = false;
+        if (!this->coverPath.empty()) {
+            if (this->loadedCover != this->coverPath) {
+                if (this->coverImage > 0)
+                    nvgDeleteImage(vg, this->coverImage);
+                this->coverImage =
+                    nvgCreateImage(vg, this->coverPath.c_str(), 0);
+                this->loadedCover = this->coverPath;
+            }
+            if (this->coverImage > 0) {
+                nvgSave(vg);
+                nvgTranslate(vg, cx, cy);
+                nvgRotate(vg, NVG_PI / 180.0f * this->angle);
+                NVGpaint cover = nvgImagePattern(
+                    vg, -labelR, -labelR, labelR * 2.0f, labelR * 2.0f, 0.0f,
+                    this->coverImage, 1.0f);
+                nvgBeginPath(vg);
+                nvgCircle(vg, 0, 0, labelR);
+                nvgFillPaint(vg, cover);
+                nvgFill(vg);
+                // Vignette: a bright cover would otherwise read as a white
+                // sticker glued onto the black disc.
+                NVGpaint shade = nvgRadialGradient(
+                    vg, 0, 0, labelR * 0.55f, labelR, nvgRGBA(0, 0, 0, 0),
+                    nvgRGBA(0, 0, 0, 118));
+                nvgBeginPath(vg);
+                nvgCircle(vg, 0, 0, labelR);
+                nvgFillPaint(vg, shade);
+                nvgFill(vg);
+                nvgRestore(vg);
+                coverPainted = true;
+            }
+        }
+
+        if (!coverPainted) {
+            NVGpaint label = nvgRadialGradient(
+                vg, cx - labelR * 0.35f, cy - labelR * 0.42f, labelR * 0.1f,
+                labelR * 1.15f, nvgRGB(255, 132, 96), nvgRGB(206, 62, 38));
+            nvgBeginPath(vg);
+            nvgCircle(vg, cx, cy, labelR);
+            nvgFillPaint(vg, label);
+            nvgFill(vg);
+        }
+
         nvgBeginPath(vg);
-        nvgCircle(vg, cx, cy, r);
-        nvgStrokeColor(vg, nvgRGBA(255, 255, 255, 24));
+        nvgCircle(vg, cx, cy, labelR);
+        nvgStrokeColor(vg, nvgRGBA(255, 236, 226, 74));
         nvgStrokeWidth(vg, 1.2f);
         nvgStroke(vg);
 
-        nvgBeginPath(vg);
-        nvgCircle(vg, cx, cy, r * 0.018f);
-        nvgFillColor(vg, nvgRGBA(8, 10, 18, 200));
-        nvgFill(vg);
+        if (!coverPainted && !this->glyph.empty() && this->playing) {
+            nvgFontSize(vg, labelR * 0.92f);
+            nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+            nvgFillColor(vg, nvgRGBA(255, 255, 255, 228));
+            nvgText(vg, cx, cy + labelR * 0.03f, this->glyph.c_str(), nullptr);
+        }
 
-        // Glossy sweep over the upper left of the vinyl.
+        // Spindle hole.
+        nvgBeginPath(vg);
+        nvgCircle(vg, cx, cy, r * 0.026f);
+        nvgFillColor(vg, nvgRGB(12, 13, 18));
+        nvgFill(vg);
+        nvgBeginPath(vg);
+        nvgCircle(vg, cx, cy, r * 0.026f);
+        nvgStrokeColor(vg, nvgRGBA(255, 255, 255, 40));
+        nvgStrokeWidth(vg, 1.0f);
+        nvgStroke(vg);
+
+        // Outer rim: a hairline plus a soft inner bevel.
+        nvgBeginPath(vg);
+        nvgCircle(vg, cx, cy, r);
+        nvgStrokeColor(vg, nvgRGBA(255, 255, 255, 34));
+        nvgStrokeWidth(vg, 1.4f);
+        nvgStroke(vg);
+        nvgBeginPath(vg);
+        nvgCircle(vg, cx, cy, r - 1.6f);
+        nvgStrokeColor(vg, nvgRGBA(0, 0, 0, 120));
+        nvgStrokeWidth(vg, 2.0f);
+        nvgStroke(vg);
+
+        // Glassy highlight over the upper-left quadrant.
         NVGpaint sheen = nvgRadialGradient(
-            vg, cx - r * 0.35f, cy - r * 0.40f, 1.0f, r * 0.92f,
-            nvgRGBA(255, 255, 255, 32), nvgRGBA(255, 255, 255, 0));
+            vg, cx - r * 0.38f, cy - r * 0.44f, 1.0f, r * 0.85f,
+            nvgRGBA(255, 255, 255, 24), nvgRGBA(255, 255, 255, 0));
         nvgBeginPath(vg);
         nvgCircle(vg, cx, cy, r);
         nvgFillPaint(vg, sheen);
         nvgFill(vg);
 
-        // Tonearm: a slim arm from above the record, dot stylus on the groove.
-        const float pivotX = cx + r * 0.55f;
-        const float pivotY = cy - r * 2.05f;
-        const float tipX = cx + r * 0.34f;
-        const float tipY = cy - r * 0.78f;
-        nvgBeginPath(vg);
-        nvgMoveTo(vg, pivotX, pivotY);
-        nvgLineTo(vg, tipX, tipY);
-        nvgStrokeColor(vg, nvgRGBA(226, 232, 244, 150));
-        nvgStrokeWidth(vg, 1.8f);
-        nvgLineCap(vg, NVG_ROUND);
-        nvgStroke(vg);
-        nvgBeginPath(vg);
-        nvgCircle(vg, pivotX, pivotY, 4.5f);
-        nvgStrokeColor(vg, nvgRGBA(226, 232, 244, 165));
-        nvgStrokeWidth(vg, 1.6f);
-        nvgStroke(vg);
-        nvgBeginPath(vg);
-        nvgCircle(vg, tipX, tipY, 3.2f);
-        nvgFillColor(vg, nvgRGBA(236, 240, 248, 220));
-        nvgFill(vg);
-        nvgLineCap(vg, NVG_BUTT);
-
         if (this->playing) return;
 
+        // Paused: dim the label and put a play triangle over it.
         nvgBeginPath(vg);
-        nvgCircle(vg, cx, cy, r);
-        nvgFillColor(vg, nvgRGBA(8, 10, 18, 90));
+        nvgCircle(vg, cx, cy, labelR);
+        nvgFillColor(vg, nvgRGBA(6, 7, 12, 148));
         nvgFill(vg);
-        const float s = r * 0.13f;
+        const float s = labelR * 0.36f;
         nvgBeginPath(vg);
-        nvgMoveTo(vg, cx - s * 0.5f, cy - s);
-        nvgLineTo(vg, cx + s * 1.0f, cy);
-        nvgLineTo(vg, cx - s * 0.5f, cy + s);
+        nvgMoveTo(vg, cx - s * 0.52f, cy - s);
+        nvgLineTo(vg, cx + s * 1.02f, cy);
+        nvgLineTo(vg, cx - s * 0.52f, cy + s);
         nvgClosePath(vg);
-        nvgFillColor(vg, nvgRGBA(255, 255, 255, 200));
+        nvgFillColor(vg, nvgRGBA(255, 255, 255, 224));
         nvgFill(vg);
+    }
+
+    /// Beat-driven bar meter pinned to the bottom edge of the page. There is
+    /// no PCM tap here, so the heights are a smooth pseudo-spectrum keyed off
+    /// the clock: it dances while the track plays and settles flat when paused.
+    void drawSpectrum(NVGcontext* vg, float x, float y, float width,
+                      float height) {
+        const int bars = 96;
+        const float barWidth = 3.0f;
+        const float left = x + width * 0.06f;
+        const float totalWidth = width * 0.88f;
+        const float gap = (totalWidth - bars * barWidth) / (float)(bars - 1);
+        if (gap <= 0.0f) return;
+        const float baseline = y + height * 0.996f;
+        const float maxHeight = height * 0.024f;
+
+        const double phase =
+            (double)std::chrono::steady_clock::now().time_since_epoch().count() /
+            1000000000.0;
+
+        for (int i = 0; i < bars; i++) {
+            const float t = (float)i / (float)(bars - 1);
+            const float envelope = 0.30f + 0.70f * std::sin(t * NVG_PI);
+            float level = 0.18f;
+            if (this->playing) {
+                const float a =
+                    0.5f + 0.5f * (float)std::sin(phase * 2.6 + i * 0.42);
+                const float b = 0.5f +
+                                0.5f * (float)std::sin(phase * 1.5 + i * 0.23 +
+                                                       1.3);
+                level = 0.18f + 0.82f * (a * 0.62f + b * 0.38f);
+            }
+            float barHeight = maxHeight * envelope * level;
+            if (barHeight < 2.0f) barHeight = 2.0f;
+
+            const float fade = 0.35f + 0.65f * std::sin(t * NVG_PI);
+            nvgBeginPath(vg);
+            nvgRect(vg, left + i * (barWidth + gap), baseline - barHeight,
+                    barWidth, barHeight);
+            nvgFillColor(vg, i % 9 == 0
+                                 ? nvgRGBA(255, 132, 96,
+                                           (unsigned char)(178 * fade))
+                                 : nvgRGBA(255, 255, 255,
+                                           (unsigned char)(124 * fade)));
+            nvgFill(vg);
+        }
+    }
+
+    /// Text around the record: the album above it, then title, artist and one
+    /// technical line underneath. Without these the left column was just a
+    /// disc floating in empty space.
+    void drawTrackInfo(NVGcontext* vg, float x, float y, float width,
+                       float height) {
+        if (!this->hasTrackInfo) return;
+        const float cx = x + width * 0.255f;
+        const float columnW = width * 0.40f;
+
+        const std::string albumText =
+            audioFitText(vg, this->album, 15.0f, columnW);
+        if (!albumText.empty()) {
+            this->centerText(vg, albumText, 15.0f, cx, y + height * 0.168f,
+                             nvgRGBA(255, 255, 255, 132), false);
+        }
+
+        const std::string titleText =
+            audioFitText(vg, this->trackTitle, 25.0f, columnW);
+        if (!titleText.empty()) {
+            this->centerText(vg, titleText, 25.0f, cx, y + height * 0.674f,
+                             nvgRGBA(255, 255, 255, 242), true);
+        }
+
+        const std::string artistText =
+            audioFitText(vg, this->trackArtist, 14.5f, columnW);
+        if (!artistText.empty()) {
+            this->centerText(vg, artistText, 14.5f, cx, y + height * 0.708f,
+                             nvgRGBA(255, 255, 255, 152), false);
+        }
+
+        const std::string detailText =
+            audioFitText(vg, this->detail, 12.5f, columnW);
+        if (!detailText.empty()) {
+            this->centerText(vg, detailText, 12.5f, cx, y + height * 0.741f,
+                             nvgRGBA(255, 255, 255, 106), false);
+        }
+    }
+
+    void centerText(NVGcontext* vg, const std::string& text, float size,
+                    float cx, float cy, NVGcolor color, bool bold) {
+        const float w = audioTextWidth(vg, text, size) + (bold ? 0.6f : 0.0f);
+        const float left = cx - w * 0.5f;
+        nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+        if (bold) {
+            audioDrawBold(vg, left, cy, text, size, color);
+            return;
+        }
+        nvgFontSize(vg, size);
+        nvgFillColor(vg, color);
+        nvgText(vg, left, cy, text.c_str(), nullptr);
+    }
+
+    /// Parses "[mm:ss.xx] text" lines; a line may carry several timestamps.
+    static void parseLrc(const std::string& lrc,
+                         std::vector<LyricLine>& out) {
+        size_t pos = 0;
+        while (pos < lrc.size()) {
+            size_t end = lrc.find('\n', pos);
+            std::string line = lrc.substr(
+                pos, end == std::string::npos ? std::string::npos : end - pos);
+            pos = (end == std::string::npos) ? lrc.size() : end + 1;
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+
+            std::vector<double> times;
+            size_t i = 0;
+            while (i < line.size() && line[i] == '[') {
+                const size_t close = line.find(']', i);
+                if (close == std::string::npos) break;
+                const std::string tag = line.substr(i + 1, close - i - 1);
+                int minutes = 0;
+                double seconds = 0;
+                if (sscanf(tag.c_str(), "%d:%lf", &minutes, &seconds) == 2)
+                    times.push_back(minutes * 60 + seconds);
+                i = close + 1;
+            }
+            if (times.empty()) continue;
+
+            std::string text = line.substr(i);
+            while (!text.empty() && text.front() == ' ') text.erase(0, 1);
+            while (!text.empty() &&
+                   (text.back() == ' ' || text.back() == '\r'))
+                text.pop_back();
+            if (text.empty()) continue;
+            for (double time : times) out.push_back({time, text});
+        }
+        std::sort(out.begin(), out.end(),
+                  [](const LyricLine& a, const LyricLine& b) {
+                      return a.time < b.time;
+                  });
+    }
+
+    /// Current line plus a dimmed preview of the next one, under the progress
+    /// bar where the key hints normally sit.
+    void drawLyrics(NVGcontext* vg, float x, float y, float width,
+                    float height) {
+        if (this->lyrics.empty()) return;
+        size_t index = 0;
+        for (size_t i = 0; i < this->lyrics.size(); i++) {
+            if (this->lyrics[i].time <= this->elapsed + 0.08) index = i;
+            else break;
+        }
+        const float cx = x + width * 0.5f;
+        const float maxWidth = width * 0.72f;
+
+        const std::string current =
+            audioFitText(vg, this->lyrics[index].text, 16.0f, maxWidth);
+        if (!current.empty())
+            this->centerText(vg, current, 16.0f, cx, y + height * 0.897f,
+                             nvgRGBA(255, 255, 255, 226), false);
+        if (index + 1 < this->lyrics.size()) {
+            const std::string next =
+                audioFitText(vg, this->lyrics[index + 1].text, 13.0f, maxWidth);
+            if (!next.empty())
+                this->centerText(vg, next, 13.0f, cx, y + height * 0.927f,
+                                 nvgRGBA(255, 255, 255, 104), false);
+        }
     }
 
     /// "当前播放 (147)" plus the rows around the selected entry: number, white
@@ -517,17 +883,17 @@ private:
     /// elapsed / total times, and the key hints across the bottom.
     void drawFooter(NVGcontext* vg, float x, float y, float width,
                     float height) {
-        const float r = height * 0.215f;
+        const float r = height * 0.205f;
         const float cx = x + width * 0.255f;
 
         if (!this->status.empty()) {
-            nvgFontSize(vg, 13.5f);
+            nvgFontSize(vg, 13.0f);
             nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
-            nvgFillColor(vg, nvgRGBA(255, 255, 255, 150));
-            nvgText(vg, cx, y + height * 0.795f, this->status.c_str(), nullptr);
+            nvgFillColor(vg, nvgRGBA(255, 255, 255, 148));
+            nvgText(vg, cx, y + height * 0.778f, this->status.c_str(), nullptr);
         }
 
-        const float barY = y + height * 0.848f;
+        const float barY = y + height * 0.83f;
         const float half = r * 0.92f;
         nvgFontSize(vg, 12.5f);
         nvgTextAlign(vg, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE);
@@ -555,7 +921,9 @@ private:
             nvgFill(vg);
         }
 
-        if (!this->hint.empty()) {
+        if (!this->lyrics.empty()) {
+            this->drawLyrics(vg, x, y, width, height);
+        } else if (!this->hint.empty()) {
             nvgFontSize(vg, 11.5f);
             nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
             nvgFillColor(vg, nvgRGBA(255, 255, 255, 74));
@@ -572,6 +940,21 @@ private:
     std::string glyph;
     std::string status;
     std::string hint;
+    std::string trackTitle;
+    std::string trackArtist;
+    std::string album;
+    std::string detail;
+    bool hasTrackInfo = false;
+    /// Track tags and the store lookup have been read for this file.
+    bool detailsLoaded = false;
+    /// Scraped cover on the card and its NanoVG texture.
+    std::string coverPath;
+    std::string loadedCover;
+    int coverImage = 0;
+    /// Downsampled cover used as the frosted backdrop.
+    int blurImage = 0;
+    std::string blurLoaded;
+    std::vector<LyricLine> lyrics;
     bool playing = true;
     double elapsed = 0;
     double duration = 0;
@@ -711,6 +1094,17 @@ std::string aspectLabel(const AspectOption& option) {
     return option.label;
 }
 
+std::string asrQualityLabel(int mode) {
+    if (mode <= 0) return "cloud/player/asr_quality_fast"_i18n;
+    if (mode >= 2) return "cloud/player/asr_quality_accurate"_i18n;
+    return "cloud/player/asr_quality_balanced"_i18n;
+}
+
+std::string asrLatencyLabel(int mode) {
+    return mode <= 0 ? "cloud/player/asr_latency_low"_i18n
+                     : "cloud/player/asr_latency_normal"_i18n;
+}
+
 /// Random generator shared by every shuffle round of the session.
 std::mt19937& audioRng() {
     static std::mt19937 rng(
@@ -749,6 +1143,100 @@ void SeekBarView::draw(NVGcontext* vg, float x, float y, float width,
     nvgFillColor(vg, this->thumbColor);
     nvgFill(vg);
 }
+
+/// Bottom-centred live captions for the video page. Painted with NanoVG so it
+/// stays above the picture without touching the OSD layout; two lines fit a
+/// long Chinese hypothesis, and a dark plate keeps the text readable.
+class LiveCaptionView : public brls::View {
+public:
+    LiveCaptionView() { this->setFocusable(false); }
+
+    void setText(std::string value) {
+        if (value == this->text) return;
+        this->text = std::move(value);
+        this->invalidate();
+    }
+
+    void draw(NVGcontext* vg, float x, float y, float width, float height,
+              brls::Style style, brls::FrameContext* ctx) override {
+        if (this->text.empty() || width <= 0 || height <= 0) return;
+
+        const float fontSize = 26.0f;
+        const float maxWidth = width * 0.78f;
+        std::vector<std::string> lines =
+            wrap(vg, this->text, fontSize, maxWidth, 2);
+        if (lines.empty()) return;
+
+        const float lineHeight = fontSize * 1.32f;
+        const float blockHeight = lineHeight * lines.size();
+        const float bottom = y + height * 0.865f;
+        const float top = bottom - blockHeight;
+
+        float textWidth = 0;
+        for (const auto& line : lines)
+            textWidth = std::max(textWidth,
+                                 audioTextWidth(vg, line, fontSize));
+        const float padX = 18.0f;
+        const float padY = 9.0f;
+
+        nvgFontFaceId(vg, brls::Application::getDefaultFont());
+        nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, x + width * 0.5f -
+                               (std::min(textWidth, maxWidth) + padX * 2) * 0.5f,
+                       top - padY, std::min(textWidth, maxWidth) + padX * 2,
+                       blockHeight + padY * 2, 10.0f);
+        nvgFillColor(vg, nvgRGBA(0, 0, 0, 150));
+        nvgFill(vg);
+
+        for (size_t i = 0; i < lines.size(); i++) {
+            const float lineY = top + lineHeight * (i + 0.5f);
+            nvgFontSize(vg, fontSize);
+            nvgFillColor(vg, nvgRGBA(0, 0, 0, 190));
+            nvgText(vg, x + width * 0.5f + 1.0f, lineY + 1.0f,
+                    lines[i].c_str(), nullptr);
+            nvgFillColor(vg, nvgRGBA(255, 255, 255, 245));
+            nvgText(vg, x + width * 0.5f, lineY, lines[i].c_str(), nullptr);
+        }
+    }
+
+private:
+    /// Greedy UTF-8 wrap that keeps at most `maxLines` lines; the last line is
+    /// ellipsized when the hypothesis is longer than the plate.
+    static std::vector<std::string> wrap(NVGcontext* vg,
+                                         const std::string& text, float size,
+                                         float maxWidth, int maxLines) {
+        std::vector<std::string> lines;
+        std::string line;
+        size_t i = 0;
+        while (i < text.size()) {
+            const unsigned char lead = (unsigned char)text[i];
+            size_t length =
+                lead < 0x80 ? 1 : (lead < 0xE0 ? 2 : (lead < 0xF0 ? 3 : 4));
+            if (i + length > text.size()) length = 1;
+            const std::string glyph = text.substr(i, length);
+            const std::string next = line + glyph;
+            if (!line.empty() &&
+                audioTextWidth(vg, next, size) > maxWidth) {
+                lines.push_back(line);
+                line.clear();
+                if ((int)lines.size() == maxLines - 1) {
+                    line = audioFitText(vg, text.substr(i), size, maxWidth);
+                    i = text.size();
+                    break;
+                }
+                continue;
+            }
+            line = next;
+            i += length;
+        }
+        if (!line.empty()) lines.push_back(line);
+        return lines;
+    }
+
+    std::string text;
+};
 
 PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
                        std::vector<DriveFile> playlist, size_t index,
@@ -812,6 +1300,8 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
         this->stage->setGrow(1);
         this->stage->setQueue(std::move(rows), this->playlistIndex);
         this->stage->setGlyph(firstGlyph(current.title));
+        this->stage->setTrackInfo(current.title, current.artist,
+                                  std::string(), std::string(), false);
         this->stage->setHint(this->showKeyHint
                                  ? "cloud/player/hint_audio"_i18n
                                  : std::string());
@@ -909,6 +1399,16 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
         this->spinner->setTranslationY(-42);
         this->spinner->setVisibility(brls::Visibility::GONE);
         this->addView(this->spinner);
+
+        // Live captions sit above the picture and ignore input; they draw
+        // nothing until Vosk reports a hypothesis.
+        this->captionView = new LiveCaptionView();
+        this->captionView->setPositionType(brls::PositionType::ABSOLUTE);
+        this->captionView->setPositionLeft(0);
+        this->captionView->setPositionTop(0);
+        this->captionView->setWidthPercentage(100);
+        this->captionView->setHeightPercentage(100);
+        this->addView(this->captionView);
 
         // End-of-file card: absolute, bottom right and never focusable, so the
         // picture keeps the whole screen and the D-pad stays with the page.
@@ -1107,6 +1607,7 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
 PlayerPage::~PlayerPage() {
     logDebug("player: destroy '" + this->file.name + "'");
     *this->alive = false;
+    this->stopLiveSubtitles();
     this->cancelNextCountdown();
     if (this->osdTimer) {
         brls::cancelDelay(this->osdTimer);
@@ -1358,8 +1859,14 @@ bool PlayerPage::playAt(size_t index) {
     if (this->durationLabel) this->durationLabel->setText("--:--");
     if (this->metaLabel) this->metaLabel->setText("");
     if (this->stage) {
+        AudioName info = describeAudio(this->file.name);
+        this->resolvedTitle.clear();
+        this->resolvedArtist.clear();
         this->stage->setIndex(index);
-        this->stage->setGlyph(firstGlyph(describeAudio(this->file.name).title));
+        this->stage->setGlyph(firstGlyph(info.title));
+        this->stage->resetTrackInfo();
+        this->stage->setTrackInfo(info.title, info.artist, std::string(),
+                                  std::string(), false);
         this->stage->setProgress(0, 0);
     }
     if (this->isAudio) {
@@ -1594,6 +2101,11 @@ void PlayerPage::loadPlaybackSettings() {
     this->subtitlesEnabled = config.getBool("player.subtitles", true);
     this->showKeyHint = config.getBool("player.show_hint", true);
     this->autoplayNext = config.getBool("player.autoplay", true);
+    this->liveSubtitles = config.getBool("player.live_subtitles", false);
+    this->asrQuality = config.getInt("player.asr_quality", 1);
+    this->asrLatency = config.getInt("player.asr_latency", 1);
+    if (this->asrQuality < 0 || this->asrQuality > 2) this->asrQuality = 1;
+    if (this->asrLatency < 0 || this->asrLatency > 1) this->asrLatency = 1;
 
 #ifdef NXKIT_WITH_MPV
     const int volume = config.getInt("player.volume", -1);
@@ -1614,10 +2126,202 @@ void PlayerPage::storePlaybackSettings() {
     config.setDouble("player.speed", this->playbackSpeed);
     config.setInt("player.aspect", this->aspectIndex);
     config.setBool("player.subtitles", this->subtitlesEnabled);
+    config.setBool("player.live_subtitles", this->liveSubtitles);
+    config.setInt("player.asr_quality", this->asrQuality);
+    config.setInt("player.asr_latency", this->asrLatency);
 #ifdef NXKIT_WITH_MPV
     config.setInt("player.volume", nxkit::MPVCore::VIDEO_VOLUME);
 #endif
     config.save();
+}
+
+void PlayerPage::toggleLiveSubtitles() {
+    if (this->liveSubtitles) {
+        this->liveSubtitles = false;
+        this->stopLiveSubtitles();
+        this->storePlaybackSettings();
+        this->showPlayerMessage("cloud/player/live_sub_off"_i18n);
+        return;
+    }
+    this->ensureAsrModel();
+}
+
+void PlayerPage::ensureAsrModel() {
+    if (!LiveAsr::modelReady()) {
+        brls::Dialog* dialog =
+            new brls::Dialog("cloud/player/live_sub_download_ask"_i18n);
+        dialog->addButton("cloud/download/cancel"_i18n, [] {});
+        dialog->addButton(
+            "cloud/player/live_sub_download"_i18n,
+            [this, alive = this->alive] {
+                this->showPlayerMessage(
+                    "cloud/player/live_sub_downloading"_i18n);
+                downloadAsrModel(
+                    [this, alive](int percent, const std::string& status) {
+                        if (status != "downloading" || percent % 5 != 0) return;
+                        brls::sync([this, alive, percent] {
+                            if (!*alive) return;
+                            this->showPlayerMessage(brls::getStr(
+                                "cloud/player/live_sub_progress", percent));
+                        });
+                    },
+                    [this, alive](bool ok, const std::string& error) {
+                        brls::sync([this, alive, ok, error] {
+                            if (!*alive) return;
+                            if (!ok) {
+                                logDebug("asr: model download failed: " + error);
+                                this->showPlayerMessage(
+                                    "cloud/player/live_sub_failed"_i18n);
+                                return;
+                            }
+                            this->liveSubtitles = true;
+                            this->storePlaybackSettings();
+                            this->startLiveSubtitles();
+                            this->showPlayerMessage(
+                                "cloud/player/live_sub_on"_i18n);
+                        });
+                    });
+            });
+        dialog->open();
+        return;
+    }
+    this->liveSubtitles = true;
+    this->storePlaybackSettings();
+    this->startLiveSubtitles();
+    this->showPlayerMessage("cloud/player/live_sub_on"_i18n);
+}
+
+void PlayerPage::startLiveSubtitles() {
+    if (this->isAudio || !this->liveSubtitles || this->lastUrl.empty()) return;
+
+    LiveAsr& asr = LiveAsr::instance();
+    // The decoding preset is a file the model reads once, so it is written
+    // before every start; the speed/accuracy choice also decides how far the
+    // tap runs ahead of the picture.
+    LiveAsr::applyQuality(this->asrQuality);
+    asr.setLookaheadMs(this->asrLatency == 0 ? 200 : 800);
+    asr.setTextCallback([this, alive = this->alive](const std::string& text,
+                                                    bool final) {
+        brls::sync([this, alive, text, final] {
+            if (!*alive || !this->captionView) return;
+            this->captionView->setText(text);
+            if (final) {
+                // A finished line stays until silence or the next hypothesis;
+                // the token cancels the clear when speech resumes first.
+                const int token = ++this->captionToken;
+                brls::delay(4500, [this, alive, token] {
+                    if (!*alive || token != this->captionToken) return;
+                    if (this->captionView) this->captionView->setText("");
+                });
+            } else {
+                ++this->captionToken;
+            }
+        });
+    });
+    asr.setStatusCallback([this, alive = this->alive](const std::string& status) {
+        brls::sync([this, alive, status] {
+            if (!*alive) return;
+            if (status == "loading")
+                this->showPlayerMessage("cloud/player/live_sub_loading"_i18n);
+            else if (status == "no-audio")
+                this->showPlayerMessage("cloud/player/live_sub_no_audio"_i18n);
+            else if (status == "error")
+                this->showPlayerMessage("cloud/player/live_sub_failed"_i18n);
+        });
+    });
+
+    if (!asr.start(this->lastUrl, this->lastHeaders)) {
+        this->showPlayerMessage("cloud/player/live_sub_failed"_i18n);
+    }
+}
+
+void PlayerPage::stopLiveSubtitles() {
+    LiveAsr& asr = LiveAsr::instance();
+    asr.stop();
+    asr.setTextCallback({});
+    asr.setStatusCallback({});
+    ++this->captionToken;
+    if (this->captionView) this->captionView->setText("");
+}
+
+void PlayerPage::showLiveSubtitleMenu() {
+    std::vector<std::string> items;
+    items.push_back(this->liveSubtitles
+                        ? "cloud/player/live_sub_turn_off"_i18n
+                        : "cloud/player/live_sub_turn_on"_i18n);
+    items.push_back(brls::getStr("cloud/player/asr_quality_current",
+                                 asrQualityLabel(this->asrQuality)));
+    items.push_back(brls::getStr("cloud/player/asr_latency_current",
+                                 asrLatencyLabel(this->asrLatency)));
+
+    // The submenus have to open after this dropdown has dismissed itself, so
+    // the choice is collected first and acted on in the dismiss callback.
+    auto choice = std::make_shared<int>(-1);
+    brls::Dropdown* dropdown = new brls::Dropdown(
+        "cloud/player/live_sub_menu"_i18n, items,
+        [choice](int selected) { *choice = selected; }, 0,
+        [this, choice](int) {
+            if (*choice == 0)
+                this->toggleLiveSubtitles();
+            else if (*choice == 1)
+                this->showAsrQualityMenu();
+            else if (*choice == 2)
+                this->showAsrLatencyMenu();
+        });
+    brls::Application::pushActivity(new brls::Activity(dropdown));
+}
+
+void PlayerPage::showAsrQualityMenu() {
+    std::vector<std::string> items = {
+        "cloud/player/asr_quality_fast"_i18n,
+        "cloud/player/asr_quality_balanced"_i18n,
+        "cloud/player/asr_quality_accurate"_i18n,
+    };
+    brls::Dropdown* dropdown = new brls::Dropdown(
+        "cloud/player/asr_quality"_i18n, items,
+        [this](int selected) { this->applyAsrQuality(selected); },
+        this->asrQuality);
+    brls::Application::pushActivity(new brls::Activity(dropdown));
+}
+
+void PlayerPage::showAsrLatencyMenu() {
+    std::vector<std::string> items = {
+        "cloud/player/asr_latency_low"_i18n,
+        "cloud/player/asr_latency_normal"_i18n,
+    };
+    brls::Dropdown* dropdown = new brls::Dropdown(
+        "cloud/player/asr_latency"_i18n, items,
+        [this](int selected) {
+            if (selected < 0 || selected > 1) return;
+            this->asrLatency = selected;
+            LiveAsr::instance().setLookaheadMs(selected == 0 ? 200 : 800);
+            this->storePlaybackSettings();
+            this->showPlayerMessage(brls::getStr(
+                "cloud/player/asr_latency_on", asrLatencyLabel(selected)));
+        },
+        this->asrLatency);
+    brls::Application::pushActivity(new brls::Activity(dropdown));
+}
+
+void PlayerPage::applyAsrQuality(int mode) {
+    if (mode < 0 || mode > 2) mode = 1;
+    this->asrQuality = mode;
+    this->storePlaybackSettings();
+
+    const bool wasRunning = LiveAsr::instance().running();
+    // The preset lives in the model config and is read once at load time, so
+    // the tap is stopped, the file rewritten and the cached model dropped
+    // before it is started again.
+    this->stopLiveSubtitles();
+    LiveAsr::applyQuality(mode);
+    LiveAsr::unloadModel();
+    if (wasRunning && this->liveSubtitles) {
+        this->showPlayerMessage("cloud/player/asr_reloading"_i18n);
+        this->startLiveSubtitles();
+    } else {
+        this->showPlayerMessage(brls::getStr(
+            "cloud/player/asr_quality_on", asrQualityLabel(mode)));
+    }
 }
 
 void PlayerPage::showSettingsMenu() {
@@ -1637,6 +2341,10 @@ void PlayerPage::showSettingsMenu() {
         targets.push_back(2);
         options.push_back("cloud/player/track"_i18n);
         targets.push_back(3);
+        options.push_back(this->liveSubtitles
+                             ? "cloud/player/live_sub_on"_i18n
+                             : "cloud/player/live_sub_off"_i18n);
+        targets.push_back(6);
     }
     options.push_back(
         brls::getStr("cloud/player/loop_current", this->loopLabel()));
@@ -1674,6 +2382,9 @@ void PlayerPage::showSettingsMenu() {
                     break;
                 case 5:
                     this->showSleepTimerMenu();
+                    break;
+                case 6:
+                    this->showLiveSubtitleMenu();
                     break;
                 default:
                     break;
@@ -1779,6 +2490,9 @@ void PlayerPage::startUrl(const std::string& url, const std::string& headers) {
     // Stops and resets mpv (so a previous file's headers cannot leak), then
     // applies the provider headers and starts the url.
     startMpvStream(url, headers);
+    // Captions follow every stream (re)load: a quality switch or software
+    // fallback restarts the tap on the new url.
+    if (this->liveSubtitles && !this->isAudio) this->startLiveSubtitles();
     // A reload (quality change, software decoding fallback) drops the subtitle
     // track too; queue the local copy so it comes back with the video.
     if (!this->activeSubtitlePath.empty())
@@ -2125,6 +2839,116 @@ void PlayerPage::setStatus(const std::string& text) {
     if (this->stage) this->stage->setStatus(text);
 }
 
+void PlayerPage::loadTrackDetails() {
+    if (!this->stage) return;
+    AudioName info = describeAudio(this->file.name);
+    std::string album;
+    std::string detail;
+
+#ifdef NXKIT_WITH_MPV
+    auto& mpv = nxkit::MPVCore::instance();
+    // The tags carry the real title / artist; the file name may be an ASCII
+    // fallback ("_14.mp4", "download.flac") or a plain track number.
+    const std::string tagTitle = mpv.getString("metadata/by-key/title");
+    const std::string tagArtist = mpv.getString("metadata/by-key/artist");
+    if (!tagTitle.empty()) info.title = tagTitle;
+    if (!tagArtist.empty()) info.artist = tagArtist;
+    album = mpv.getString("metadata/by-key/album");
+    // The sleeve line reads better with the release year next to the album;
+    // tags usually carry "2016" or "2016-11-25", so only the year is kept.
+    std::string year = mpv.getString("metadata/by-key/date");
+    if (year.size() > 4) year.resize(4);
+    for (char c : year) {
+        if (c < '0' || c > '9') {
+            year.clear();
+            break;
+        }
+    }
+    if (!year.empty()) album = album.empty() ? year : album + "  ·  " + year;
+
+    std::string codec = mpv.getString("file-format");
+    if (codec.empty()) {
+        const size_t dot = this->file.name.find_last_of('.');
+        if (dot != std::string::npos)
+            codec = this->file.name.substr(dot + 1);
+    }
+    for (char& c : codec) c = (char)toupper((unsigned char)c);
+
+    auto append = [&detail](const std::string& part) {
+        if (part.empty()) return;
+        if (!detail.empty()) detail += "  ·  ";
+        detail += part;
+    };
+    append(codec);
+
+    const int64_t rate = mpv.getInt("audio-params/samplerate") > 0
+                             ? mpv.getInt("audio-params/samplerate")
+                             : mpv.getInt("audio-samplerate");
+    if (rate > 0) {
+        char buffer[32];
+        if (rate % 1000 == 0)
+            snprintf(buffer, sizeof(buffer), "%lld kHz",
+                     (long long)(rate / 1000));
+        else
+            snprintf(buffer, sizeof(buffer), "%.1f kHz", (double)rate / 1000.0);
+        append(buffer);
+    }
+    double bitrate = mpv.getDouble("audio-bitrate");
+    if (bitrate <= 0 && this->file.size > 0) {
+        // Local files often report no bitrate; average size over duration is
+        // close enough and always available.
+        const double seconds = this->mediaDuration();
+        if (seconds > 1.0)
+            bitrate = (double)this->file.size * 8.0 / seconds;
+    }
+    if (bitrate > 0) {
+        char buffer[32];
+        snprintf(buffer, sizeof(buffer), "%lld kbps",
+                 (long long)(bitrate / 1000.0 + 0.5));
+        append(buffer);
+    }
+#endif
+
+    if (this->file.size > 0) {
+        char buffer[32];
+        if (this->file.size >= (1ULL << 30))
+            snprintf(buffer, sizeof(buffer), "%.1f GB",
+                     (double)this->file.size / (double)(1ULL << 30));
+        else
+            snprintf(buffer, sizeof(buffer), "%.1f MB",
+                     (double)this->file.size / (1024.0 * 1024.0));
+        detail += detail.empty() ? "" : "  ·  ";
+        detail += buffer;
+    }
+
+    this->resolvedTitle = info.title;
+    this->resolvedArtist = info.artist;
+    this->stage->setTrackInfo(info.title, info.artist, album, detail);
+    this->fetchStoreMeta();
+
+    fetchLyrics(info.title, info.artist, album,
+                (double)this->mediaDuration(),
+                [this, alive = this->alive](const std::string& lrc) {
+                    if (!*alive || !this->stage) return;
+                    this->stage->setLyrics(lrc);
+                });
+}
+
+void PlayerPage::fetchStoreMeta() {
+    if (!this->stage) return;
+    const AudioName fallback = describeAudio(this->file.name);
+    const std::string title =
+        this->resolvedTitle.empty() ? fallback.title : this->resolvedTitle;
+    const std::string artist =
+        this->resolvedArtist.empty() ? fallback.artist : this->resolvedArtist;
+    fetchMusicMeta(title, artist,
+                   [this, alive = this->alive](const MusicMeta& meta) {
+                       if (!*alive || !this->stage) return;
+                       this->stage->applyMeta(meta.album, meta.year,
+                                              meta.coverPath);
+                   });
+}
+
 void PlayerPage::updateOsd() {
 #ifdef NXKIT_WITH_MPV
     auto& mpv = nxkit::MPVCore::instance();
@@ -2135,6 +2959,10 @@ void PlayerPage::updateOsd() {
         const bool running = !mpv.isPaused() && !mpv.isStopped();
         this->stage->setPlaying(running);
         this->stage->setProgress(mpv.playback_time, duration);
+        // The tags are only readable once mpv opened the file.
+        if ((duration > 0 || mpv.playback_time > 0.5) &&
+            !this->stage->hasDetails())
+            this->loadTrackDetails();
         MusicSession::instance().setPlaying(running);
 
         // A loading / error line set through setStatus wins until it is

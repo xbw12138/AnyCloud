@@ -294,9 +294,13 @@ void SmbLoginView::connect() {
         std::string error;
         bool ok = session.connect(error);
         if (ok) {
-            // Connecting is not enough, the share root must be listable.
+            // An empty share browses the server: the session is attached to
+            // IPC$ and has to prove it can enumerate the shares instead.
             std::vector<SmbEntry> entries;
-            ok = session.list("/", entries, error);
+            if (config.share.empty())
+                ok = session.enumShares(entries, error);
+            else
+                ok = session.list("/", entries, error);
         }
         brls::sync([this, alive, config, connectionId, ok, error] {
             if (!*alive) return;

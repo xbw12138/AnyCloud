@@ -84,6 +84,45 @@ if(JPEG_LIBRARY AND JPEG_INCLUDE_DIR)
     set(CLOUD_HAS_JPEG ON)
 endif()
 
+# Live video subtitles run Vosk (Kaldi + OpenFST) on the console. The trimmed
+# archives under external/vosk are AArch64 Switch builds only, and Kaldi's
+# static libraries reference each other in cycles, so they are linked inside
+# one --start-group block.
+set(CLOUD_VOSK_DIR ${CMAKE_SOURCE_DIR}/external/vosk)
+set(CLOUD_HAS_VOSK OFF)
+if(PLATFORM_SWITCH AND EXISTS ${CLOUD_VOSK_DIR}/lib/libvosk.a)
+    list(APPEND CLOUD_LIBS
+        -Wl,--start-group
+        ${CLOUD_VOSK_DIR}/lib/libvosk.a
+        ${CLOUD_VOSK_DIR}/lib/kaldi-online2.a
+        ${CLOUD_VOSK_DIR}/lib/kaldi-decoder.a
+        ${CLOUD_VOSK_DIR}/lib/kaldi-ivector.a
+        ${CLOUD_VOSK_DIR}/lib/kaldi-gmm.a
+        ${CLOUD_VOSK_DIR}/lib/kaldi-tree.a
+        ${CLOUD_VOSK_DIR}/lib/kaldi-feat.a
+        ${CLOUD_VOSK_DIR}/lib/kaldi-lat.a
+        ${CLOUD_VOSK_DIR}/lib/kaldi-lm.a
+        ${CLOUD_VOSK_DIR}/lib/kaldi-rnnlm.a
+        ${CLOUD_VOSK_DIR}/lib/kaldi-hmm.a
+        ${CLOUD_VOSK_DIR}/lib/kaldi-nnet3.a
+        ${CLOUD_VOSK_DIR}/lib/kaldi-transform.a
+        ${CLOUD_VOSK_DIR}/lib/kaldi-cudamatrix.a
+        ${CLOUD_VOSK_DIR}/lib/kaldi-matrix.a
+        ${CLOUD_VOSK_DIR}/lib/kaldi-fstext.a
+        ${CLOUD_VOSK_DIR}/lib/kaldi-util.a
+        ${CLOUD_VOSK_DIR}/lib/kaldi-base.a
+        ${CLOUD_VOSK_DIR}/lib/libfst.a
+        ${CLOUD_VOSK_DIR}/lib/libfstngram.a
+        ${CLOUD_VOSK_DIR}/lib/libneonblas.a
+        ${CLOUD_VOSK_DIR}/lib/libcblas.a
+        ${CLOUD_VOSK_DIR}/lib/libblas.a
+        ${CLOUD_VOSK_DIR}/lib/liblapack.a
+        ${CLOUD_VOSK_DIR}/lib/libf2c.a
+        -Wl,--end-group)
+    list(APPEND CLOUD_INCLUDES ${CLOUD_VOSK_DIR}/include)
+    set(CLOUD_HAS_VOSK ON)
+endif()
+
 # PDF rendering uses MuPDF when a port is available; without it the download
 # page simply reports that PDF viewing is unsupported.
 set(CLOUD_PDF_SOURCES "")
@@ -208,7 +247,9 @@ nxkit_add_app(cloud
         source/util/hls_relay.cpp
         source/util/http_headers.cpp
         source/util/iptv_source.cpp
+        source/util/live_asr.cpp
         source/util/media_order.cpp
+        source/util/music_meta.cpp
         source/util/range_relay.cpp
         source/util/sd_share.cpp
         source/util/text_encoding.cpp
@@ -242,6 +283,11 @@ endif()
 if(CLOUD_HAS_MUPDF)
     target_include_directories(cloud PRIVATE ${MUPDF_INCLUDE_DIR})
     target_compile_definitions(cloud PRIVATE CLOUD_HAS_MUPDF)
+endif()
+
+if(CLOUD_HAS_VOSK)
+    target_include_directories(cloud PRIVATE ${CLOUD_VOSK_DIR}/include)
+    target_compile_definitions(cloud PRIVATE CLOUD_HAS_VOSK)
 endif()
 
 if(PLATFORM_SWITCH AND BUILTIN_NSP)

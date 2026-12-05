@@ -25,6 +25,7 @@
 #include "cloud/pages/pdf_viewer.hpp"
 #include "cloud/pages/player_page.hpp"
 #include "cloud/pages/text_reader.hpp"
+#include "cloud/ui/now_playing_overlay.hpp"
 #include "cloud/ui/popup.hpp"
 #include "cloud/util/media_order.hpp"
 #include "cloud/util/partial_download.hpp"
@@ -506,6 +507,7 @@ brls::View* SdFilePage::createContentView() {
     this->load(defaultRoot());
     this->refreshTimer = new ListingWatch(this);
     this->refreshTimer->start();
+    attachNowPlayingOverlay(root);
     return root;
 }
 

@@ -12,6 +12,7 @@
 
 #include "cloud/drive/drive_provider.hpp"
 #include "cloud/pages/player_page.hpp"
+#include "cloud/ui/now_playing_overlay.hpp"
 #include "cpr/async.h"
 
 using namespace brls::literals;
@@ -286,6 +287,7 @@ brls::View* TvPage::createContentView() {
     // The work happens off the UI thread, so the page paints right away with
     // the "loading" line instead of freezing on the http request.
     this->load(false);
+    attachNowPlayingOverlay(root);
     return root;
 }
 

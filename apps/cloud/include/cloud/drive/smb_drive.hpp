@@ -25,8 +25,12 @@ public:
     std::string id() const override { return "smb:" + connection.id; }
     std::string kind() const override { return "smb"; }
     // Shares are labelled with their type so they cannot be mistaken for a
-    // cloud account with the same name.
+    // cloud account with the same name. A browse connection (no share) names
+    // the server, otherwise the label would keep the previous share.
     std::string name() const override {
+        const SmbConfig current = this->config();
+        if (current.share.empty() && !current.server.empty())
+            return "smb:" + current.server;
         return connection.name.empty() ? "网络邻居(smb)"
                                        : "smb:" + connection.name;
     }

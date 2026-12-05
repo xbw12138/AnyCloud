@@ -13,6 +13,8 @@
 
 #include <smb2/smb2.h>
 #include <smb2/libsmb2.h>
+#include <smb2/libsmb2-raw.h>
+#include <smb2/libsmb2-share-enum.h>
 
 namespace cloud {
 
@@ -52,6 +54,27 @@ std::string smbNormalizeServer(const std::string& server) {
     if (slash != std::string::npos) value = value.substr(0, slash);
     while (!value.empty() && value.back() == '/') value.pop_back();
     return value;
+}
+
+bool smbSplitShare(const SmbConfig& config, const std::string& path,
+                   std::string& share, std::string& inner) {
+    const std::string value = smbNormalize(path);
+    if (!config.share.empty()) {
+        share = config.share;
+        inner = value;
+        return true;
+    }
+    if (value == "/") return false;
+    const std::string rest = value.substr(1);
+    const size_t slash = rest.find('/');
+    if (slash == std::string::npos) {
+        share = rest;
+        inner = "/";
+    } else {
+        share = rest.substr(0, slash);
+        inner = "/" + rest.substr(slash + 1);
+    }
+    return !share.empty();
 }
 
 std::string smbJoin(const std::string& dir, const std::string& name) {
@@ -132,7 +155,7 @@ bool SmbSession::connect(std::string& error) {
     close();
 
     if (!credentials.valid()) {
-        error = "smb: server and share are required";
+        error = "smb: server is required";
         return false;
     }
 
@@ -151,8 +174,12 @@ bool SmbSession::connect(std::string& error) {
         smb2_set_workstation(ctx, "AnyCloud");
     }
 
-    int rc = smb2_connect_share(ctx, credentials.server.c_str(),
-                                credentials.share.c_str(),
+    // Browse mode (empty share) attaches to IPC$ so the shares can be
+    // enumerated; every file operation then opens its own session with the
+    // share it needs.
+    const std::string share =
+        credentials.share.empty() ? "IPC$" : credentials.share;
+    int rc = smb2_connect_share(ctx, credentials.server.c_str(), share.c_str(),
                                 credentials.user.empty() ? ""
                                                          : credentials.user.c_str());
     if (rc != 0) {
@@ -195,6 +222,51 @@ bool SmbSession::list(const std::string& dirPath,
         entries.push_back(std::move(item));
     }
     smb2_closedir(ctx, dir);
+    return true;
+}
+
+bool SmbSession::enumShares(std::vector<SmbEntry>& entries,
+                            std::string& error) {
+    entries.clear();
+    if (!ctx) {
+        error = "smb: not connected";
+        return false;
+    }
+    if (!credentials.share.empty()) {
+        error = "smb: session is attached to a share";
+        return false;
+    }
+    struct smb2_share_enum_reply* reply =
+        smb2_share_enum_sync(ctx, SMB2_SHARE_INFO_1);
+    if (!reply) {
+        error = lastError();
+        return false;
+    }
+    const uint32_t count = reply->entries_read;
+    for (uint32_t i = 0; i < count; i++) {
+        const struct smb2_share_info_1& info = reply->share_info.info_1[i];
+        if (!info.netname || !*info.netname) continue;
+        // Printers, devices and the IPC$ endpoint are not browsable folders.
+        if ((info.type & 0x3) != SMB2_SHARE_TYPE_DISKTREE) continue;
+        // Administrative / hidden shares (C$, ADMIN$, ...) are not what a
+        // media browser should offer, and opening them needs admin rights.
+        const std::string name = info.netname;
+        if (!name.empty() && name.back() == '$') continue;
+        SmbEntry entry;
+        entry.name = name;
+        entry.isDir = true;
+        entries.push_back(std::move(entry));
+    }
+    smb2_free_data(ctx, reply);
+    std::sort(entries.begin(), entries.end(),
+              [](const SmbEntry& a, const SmbEntry& b) {
+                  return std::lexicographical_compare(
+                      a.name.begin(), a.name.end(), b.name.begin(), b.name.end(),
+                      [](char l, char r) {
+                          return std::tolower((unsigned char)l) <
+                                 std::tolower((unsigned char)r);
+                      });
+              });
     return true;
 }
 

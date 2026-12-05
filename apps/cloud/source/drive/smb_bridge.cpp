@@ -352,6 +352,16 @@ void serveClient(int fd) {
         replyError(fd, 503, "smb share is not configured");
         return;
     }
+    // Browse mode stores no share: the first path component names it.
+    if (config.share.empty()) {
+        std::string share, inner;
+        if (!smbSplitShare(config, sharePath, share, inner)) {
+            replyError(fd, 400, "missing share");
+            return;
+        }
+        config.share = share;
+        sharePath = inner;
+    }
 
     logDebug("bridge: connecting to share");
     SmbSession session(config);

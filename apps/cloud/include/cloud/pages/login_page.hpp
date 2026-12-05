@@ -27,7 +27,7 @@ public:
 
 private:
     void requestQr();
-    void loadQrImage(const std::string& url);
+    void loadQrImage(const std::string& url, const std::string& appName);
     void startPolling();
     void stopPolling();
 

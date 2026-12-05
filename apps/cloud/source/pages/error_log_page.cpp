@@ -11,6 +11,7 @@
 #include <borealis/core/thread.hpp>
 #include <cpr/async.h>
 
+#include "cloud/ui/now_playing_overlay.hpp"
 #include "cloud/util/error_log.hpp"
 
 #ifndef NXKIT_APP_VERSION
@@ -215,6 +216,7 @@ brls::View* ErrorLogPage::createContentView() {
                          });
 
     brls::sync([report] { brls::Application::giveFocus(report); });
+    attachNowPlayingOverlay(root);
     return root;
 }
 

@@ -34,6 +34,22 @@ bool entryLess(const DriveFile& left, const DriveFile& right) {
     return lowerCase(left.name) < lowerCase(right.name);
 }
 
+/// Session config attached to one concrete share. Browse mode (empty share)
+/// resolves the share from the path, so every operation gets its own copy.
+SmbConfig shareConfig(const SmbConfig& base, const std::string& share) {
+    SmbConfig copy = base;
+    copy.share = share;
+    return copy;
+}
+
+bool resolvePath(const SmbConfig& base, const std::string& path,
+                 SmbConfig& config, std::string& inner) {
+    std::string share;
+    if (!smbSplitShare(base, path, share, inner)) return false;
+    config = shareConfig(base, share);
+    return true;
+}
+
 bool writeAll(smb2_context* ctx, smb2fh* file, const char* data, size_t length,
               std::string& error) {
     size_t written = 0;
@@ -125,12 +141,19 @@ void SmbDrive::accountInfo(
         }
 
         AccountInfo info;
-        info.nickname = config.user.empty() ? config.share + " (guest)"
-                                            : config.user;
-        info.memberType = config.server + " / " + config.share;
+        if (config.share.empty()) {
+            // Browse mode: the connection is the server, not one share.
+            info.nickname = config.user.empty() ? "guest" : config.user;
+            info.memberType = config.server;
+        } else {
+            info.nickname = config.user.empty() ? config.share + " (guest)"
+                                                : config.user;
+            info.memberType = config.server + " / " + config.share;
+        }
 
         struct smb2_statvfs vfs;
-        if (smb2_statvfs(session.handle(), "", &vfs) == 0) {
+        if (!config.share.empty() &&
+            smb2_statvfs(session.handle(), "", &vfs) == 0) {
             uint64_t blockSize = vfs.f_frsize ? vfs.f_frsize : vfs.f_bsize;
             info.totalCapacity = (uint64_t)vfs.f_blocks * blockSize;
             uint64_t free = (uint64_t)vfs.f_bavail * blockSize;
@@ -151,15 +174,52 @@ void SmbDrive::listFiles(
         return;
     }
     const std::string dir = smbNormalize(dirId);
-    cpr::async([config, dir, page, pageSize, callback] {
-        SmbSession session(config);
+    // Browse mode: the root lists the server's shares as folders. Entering one
+    // turns the first path component into the share to connect to.
+    if (config.share.empty() && dir == "/") {
+        cpr::async([config, callback] {
+            SmbSession session(config);
+            std::string error;
+            if (!session.connect(error)) {
+                callback({}, -1, error);
+                return;
+            }
+            std::vector<SmbEntry> shares;
+            if (!session.enumShares(shares, error)) {
+                callback({}, -1, error);
+                return;
+            }
+            std::vector<DriveFile> files;
+            files.reserve(shares.size());
+            for (const SmbEntry& entry : shares) {
+                DriveFile file;
+                file.id = "/" + entry.name;
+                file.name = entry.name;
+                file.isDir = true;
+                file.parentId = "/";
+                files.push_back(std::move(file));
+            }
+            callback(files, (int)files.size(), "");
+        });
+        return;
+    }
+
+    SmbConfig sessionConfig = config;
+    std::string inner;
+    if (!resolvePath(config, dir, sessionConfig, inner)) {
+        callback({}, -1, "smb: share is required");
+        return;
+    }
+
+    cpr::async([sessionConfig, dir, inner, page, pageSize, callback] {
+        SmbSession session(sessionConfig);
         std::string error;
         if (!session.connect(error)) {
             callback({}, -1, error);
             return;
         }
         std::vector<SmbEntry> entries;
-        if (!session.list(dir, entries, error)) {
+        if (!session.list(inner, entries, error)) {
             callback({}, -1, error);
             return;
         }
@@ -202,10 +262,16 @@ void SmbDrive::downloadInfo(
     }
     // The share form starts the local bridge, so this is a plain lookup: no
     // worker hop and no thread creation while the player is opening a file.
+    SmbConfig resolved = this->config();
+    std::string inner;
+    if (!resolvePath(this->config(), fileId, resolved, inner)) {
+        callback("", "", "smb: share is required");
+        return;
+    }
     SmbBridge& bridge = SmbBridge::instance();
-    bridge.setConfig(this->connection.id, this->config());
+    bridge.setConfig(this->connection.id, resolved);
     const std::string url =
-        bridge.urlFor(this->connection.id, smbNormalize(fileId));
+        bridge.urlFor(this->connection.id, smbNormalize(inner));
     if (url.empty()) {
         callback("", "", "smb: local bridge is not running");
         return;
@@ -228,9 +294,16 @@ void SmbDrive::makeDir(const std::string& parentId, const std::string& name,
         callback(loginError());
         return;
     }
-    const std::string target = smbApiPath(smbJoin(parentId, name));
-    cpr::async([config, target, callback] {
-        SmbSession session(config);
+    SmbConfig sessionConfig = config;
+    std::string inner;
+    if (!resolvePath(config, smbJoin(parentId, name), sessionConfig, inner)) {
+        callback("smb: share is required");
+        return;
+    }
+    const std::string target = smbApiPath(inner);
+
+    cpr::async([sessionConfig, target, callback] {
+        SmbSession session(sessionConfig);
         std::string error;
         if (!session.connect(error)) {
             callback(error);
@@ -250,11 +323,21 @@ void SmbDrive::rename(const std::string& fileId, const std::string& newName,
         callback(loginError());
         return;
     }
-    const std::string source = smbApiPath(fileId);
-    const std::string target =
-        smbApiPath(smbJoin(smbParent(source), newName));
-    cpr::async([config, source, target, callback] {
-        SmbSession session(config);
+    SmbConfig sessionConfig = config;
+    const std::string sourcePath = smbNormalize(fileId);
+    const std::string targetPath = smbJoin(smbParent(sourcePath), newName);
+    std::string share, sourceInner, targetShare, targetInner;
+    if (!smbSplitShare(config, sourcePath, share, sourceInner) ||
+        !smbSplitShare(config, targetPath, targetShare, targetInner) ||
+        share != targetShare) {
+        callback("smb: share is required");
+        return;
+    }
+    sessionConfig.share = share;
+    const std::string source = smbApiPath(sourceInner);
+    const std::string target = smbApiPath(targetInner);
+    cpr::async([sessionConfig, source, target, callback] {
+        SmbSession session(sessionConfig);
         std::string error;
         if (!session.connect(error)) {
             callback(error);
@@ -276,7 +359,21 @@ void SmbDrive::remove(const std::vector<std::string>& fileIds,
     }
     std::vector<std::string> targets;
     targets.reserve(fileIds.size());
-    for (const std::string& id : fileIds) targets.push_back(smbApiPath(id));
+    std::string share;
+    for (const std::string& id : fileIds) {
+        std::string itemShare, inner;
+        if (!smbSplitShare(config, id, itemShare, inner)) continue;
+        // One session can only delete inside one share; the list normally
+        // holds a single directory, so mixed selections are skipped.
+        if (share.empty()) share = itemShare;
+        if (itemShare != share) continue;
+        targets.push_back(smbApiPath(inner));
+    }
+    if (targets.empty()) {
+        callback("smb: share is required");
+        return;
+    }
+    config.share = share;
 
     cpr::async([config, targets, callback] {
         SmbSession session(config);
@@ -306,13 +403,26 @@ void SmbDrive::move(const std::vector<std::string>& fileIds,
         callback(loginError());
         return;
     }
-    const std::string targetDir = smbApiPath(targetDirId);
+    const std::string targetPath = smbNormalize(targetDirId);
+    SmbConfig sessionConfig = config;
+    std::string targetShare, targetInner;
+    if (!smbSplitShare(config, targetPath, targetShare, targetInner)) {
+        callback("smb: share is required");
+        return;
+    }
+    sessionConfig.share = targetShare;
+    const std::string targetDir = smbApiPath(targetInner);
     std::vector<std::string> targets;
     targets.reserve(fileIds.size());
-    for (const std::string& id : fileIds) targets.push_back(smbApiPath(id));
+    for (const std::string& id : fileIds) {
+        std::string share, inner;
+        if (!smbSplitShare(config, id, share, inner)) continue;
+        if (share != targetShare) continue;
+        targets.push_back(smbApiPath(inner));
+    }
 
-    cpr::async([config, targetDir, targets, callback] {
-        SmbSession session(config);
+    cpr::async([sessionConfig, targetDir, targets, callback] {
+        SmbSession session(sessionConfig);
         std::string error;
         if (!session.connect(error)) {
             callback(error);
@@ -339,9 +449,15 @@ void SmbDrive::uploadFile(const std::string& parentId, const std::string& name,
         callback(loginError());
         return;
     }
-    const std::string target = smbApiPath(smbJoin(parentId, name));
+    SmbConfig sessionConfig = config;
+    std::string inner;
+    if (!resolvePath(config, smbJoin(parentId, name), sessionConfig, inner)) {
+        callback("smb: share is required");
+        return;
+    }
+    const std::string target = smbApiPath(inner);
 
-    cpr::async([config, target, localPath, progress, callback] {
+    cpr::async([sessionConfig, target, localPath, progress, callback] {
         FILE* local = fopen(localPath.c_str(), "rb");
         if (!local) {
             callback("cannot open local file");
@@ -351,7 +467,7 @@ void SmbDrive::uploadFile(const std::string& parentId, const std::string& name,
         uint64_t total = (uint64_t)ftell(local);
         fseek(local, 0, SEEK_SET);
 
-        SmbSession session(config);
+        SmbSession session(sessionConfig);
         std::string error;
         if (!session.connect(error)) {
             fclose(local);

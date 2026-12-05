@@ -29,6 +29,7 @@
 #include "cloud/drive/download_manager.hpp"
 #include "cloud/drive/drive_manager.hpp"
 #include "cloud/pages/file_list_page.hpp"
+#include "cloud/ui/now_playing_overlay.hpp"
 #include "cpr/async.h"
 #include "nxkit/config.hpp"
 #include "nxkit/paths.hpp"
@@ -858,6 +859,7 @@ brls::View* ScreenshotPage::createContentView() {
         });
 
     this->load();
+    attachNowPlayingOverlay(root);
     return root;
 }
 

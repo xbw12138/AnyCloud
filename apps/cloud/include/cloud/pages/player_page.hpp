@@ -40,6 +40,7 @@ private:
 };
 
 class AudioStageView;
+class LiveCaptionView;
 
 /// Plays a video or audio file through the provider's streams.
 /// Video mode renders fullscreen with a bottom OSD (title, seek bar, hints)
@@ -118,6 +119,12 @@ private:
     void cacheAndPlay();
     void onMpvEvent(int event);
     void updateOsd();
+    /// Reads the album / codec / sample rate / bitrate of the file that just
+    /// started and hands them to the audio stage once.
+    void loadTrackDetails();
+    /// Asks the store (iTunes Search) for the album, year and cover, filling
+    /// whatever the local tags did not carry.
+    void fetchStoreMeta();
     /// Shows a short status line ("正在加载…", an error) instead of the
     /// resolution/paused meta text. An empty string restores the meta text.
     void setStatus(const std::string& text);
@@ -159,6 +166,20 @@ private:
     void showTrackMenu();
     /// Downloads and activates subtitles[index], -1 turns subtitles off.
     void selectSubtitle(int index);
+    /// Video: toggles the on-device Vosk captions from the X menu.
+    void toggleLiveSubtitles();
+    /// Starts the audio tap for the current stream, if captions are enabled.
+    void startLiveSubtitles();
+    void stopLiveSubtitles();
+    /// Asks whether to download the speech model, then starts it.
+    void ensureAsrModel();
+    /// X -> "实时字幕": on/off plus the accuracy and sync submenus.
+    void showLiveSubtitleMenu();
+    /// X -> "字幕精度": fast / balanced / accurate decoding presets.
+    void showAsrQualityMenu();
+    /// X -> "字幕同步": how far ahead of the picture audio is fed.
+    void showAsrLatencyMenu();
+    void applyAsrQuality(int mode);
 
     /// One audio or subtitle track mpv found inside the played stream. Quark
     /// transcodes keep every audio track and the WebVTT subtitles of the
@@ -286,6 +307,10 @@ private:
     brls::Label* titleLabel = nullptr;
     /// Audio page: the whole-screen stage that draws the record and the queue.
     AudioStageView* stage = nullptr;
+    /// Title / artist resolved from the file tags (falls back to the file
+    /// name), reused by the store lookup so "artist title" matches.
+    std::string resolvedTitle;
+    std::string resolvedArtist;
     /// Video only: rotating arc shown until the first frame arrives.
     brls::View* spinner = nullptr;
     /// Video OSD: bottom gradient panel.
@@ -306,6 +331,15 @@ private:
     int volumePercent = -1;
     bool volumeVisible = false;
     size_t volumeTimer = 0;
+
+    /// Video: on-device live captions (Vosk) and the overlay painting them.
+    bool liveSubtitles = false;
+    /// 0 = fast, 1 = balanced, 2 = accurate; 0 = low latency, 1 = standard.
+    int asrQuality = 1;
+    int asrLatency = 1;
+    LiveCaptionView* captionView = nullptr;
+    /// Token used to expire a finished caption line after a moment of silence.
+    int captionToken = 0;
 
     bool mpvAvailable = false;
 

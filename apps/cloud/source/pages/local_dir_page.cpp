@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <vector>
 
+#include "cloud/ui/now_playing_overlay.hpp"
 #include "cloud/util/partial_download.hpp"
 
 using namespace brls::literals;
@@ -424,6 +425,7 @@ brls::View* LocalDirPage::createContentView() {
     this->load(start, false);
     dirLog("load done");
     dirLog("create done");
+    attachNowPlayingOverlay(root);
     return root;
 }
 

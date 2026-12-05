@@ -140,9 +140,18 @@ void ConnectionStore::updateSmb(const std::string& id, const std::string& name,
     const Connection existing = this->find(id);
     if (!existing.valid()) return;
 
+    // The stored name defaults to the share (or the server when the form is
+    // switched to "all shares"). Recompute it when the target changed so the
+    // account card does not keep the previous share's name.
+    const SmbConfig previous = this->smbConfig(id);
+    std::string desired = name;
+    if (desired.empty() &&
+        (previous.server != config.server || previous.share != config.share))
+        desired = defaultSmbName(config);
+
     std::string unique = existing.name;
-    if (!name.empty() && name != existing.name)
-        unique = this->makeName("smb", name);
+    if (!desired.empty() && desired != existing.name)
+        unique = this->makeName("smb", desired);
 
     {
         std::lock_guard<std::mutex> lock(this->mutex);

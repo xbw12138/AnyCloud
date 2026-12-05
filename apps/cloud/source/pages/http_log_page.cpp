@@ -11,6 +11,8 @@
 #include <utility>
 #include <vector>
 
+#include "cloud/ui/now_playing_overlay.hpp"
+
 #include "nxkit/http_log.hpp"
 
 using namespace brls::literals;
@@ -314,6 +316,7 @@ brls::View* HttpLogPage::createContentView() {
         true);
 
     this->rebuild();
+    attachNowPlayingOverlay(root);
     return root;
 }
 

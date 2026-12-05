@@ -779,7 +779,15 @@ void ProfilePage::openAccountPicker() {
             // so switching to a signed-out share is not a surprise.
             const bool signedOut =
                 ConnectionStore::instance().smbSignedOut(connections[i].id);
-            names.push_back("smb:" + connections[i].name +
+            // A browse connection stores no share: label it with the server
+            // instead of the share name it was created from.
+            const SmbConfig saved =
+                ConnectionStore::instance().smbConfig(connections[i].id);
+            const std::string label =
+                saved.share.empty() && !saved.server.empty()
+                    ? saved.server
+                    : connections[i].name;
+            names.push_back("smb:" + label +
                             (signedOut ? notLoggedIn : std::string()));
             ids.push_back("smb:" + connections[i].id);
             if (ids.back() == current->id()) selected = (int)i;
