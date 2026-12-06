@@ -10,6 +10,7 @@ namespace cloud {
 
 class MainActivity : public brls::Activity {
 public:
+    ~MainActivity() override;
     brls::View* createContentView() override;
 };
 

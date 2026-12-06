@@ -265,8 +265,9 @@ std::string BaiduDrive::thumbnailHeaders() const {
 }
 
 std::string BaiduDrive::downloadHeaders() const {
-    // Plain downloads are served by PCS itself: unlike playback they expect
-    // the netdisk UA and the account cookie, otherwise the CDN answers 403.
+    // Used by thumbnails and by locatedownload fallback links. Those are
+    // signed by PCS and expect the netdisk UA; the web-issued dlinks from
+    // requestDownloadUrl must instead go through playbackHeaders().
     std::string jar;
     {
         std::lock_guard<std::mutex> lock(cookieMutex);
@@ -739,7 +740,10 @@ void BaiduDrive::requestDownloadUrl(
                      " dlinkLen=" + std::to_string(url.size()) +
                      (url.empty() ? " body=" + snippet(result.body) : ""));
             if (!url.empty()) {
-                callback(url, this->downloadHeaders(), "");
+                // This dlink is issued by the web endpoint, so it must be
+                // fetched with the browser identity. The netdisk UA answers 403
+                // here (the same reason playback uses playbackHeaders()).
+                callback(url, this->playbackHeaders(), "");
                 return;
             }
         } else {

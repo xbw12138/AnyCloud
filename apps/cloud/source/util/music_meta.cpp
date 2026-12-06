@@ -11,7 +11,11 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <functional>
+#include <mutex>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 #include <borealis.hpp>
 #include <cpr/async.h>
@@ -29,6 +33,35 @@ constexpr const char* kLyricsUrl = "https://lrclib.net/api/get";
 constexpr const char* kLyricsSearchUrl = "https://lrclib.net/api/search";
 /// Written when a lookup found nothing, so replays skip the request.
 constexpr const char* kLyricsMiss = "MISS";
+
+/// Process-wide caches, so switching tracks back and forth never re-reads the
+/// SD card and never fires the same network request twice at once.
+struct MetaLookupState {
+    std::mutex mutex;
+    std::unordered_map<std::string, MusicMeta> done;
+    std::unordered_map<std::string,
+                       std::vector<std::function<void(const MusicMeta&)>>>
+        pending;
+};
+
+struct LyricsLookupState {
+    std::mutex mutex;
+    /// Empty value means "looked up, nothing found" (mirrors kLyricsMiss).
+    std::unordered_map<std::string, std::string> done;
+    std::unordered_map<std::string,
+                       std::vector<std::function<void(const std::string&)>>>
+        pending;
+};
+
+MetaLookupState& metaLookups() {
+    static MetaLookupState state;
+    return state;
+}
+
+LyricsLookupState& lyricsLookups() {
+    static LyricsLookupState state;
+    return state;
+}
 
 /// FNV-1a: stable across runs, unlike std::hash.
 std::string cacheKey(const std::string& text) {
@@ -121,8 +154,28 @@ void fetchMusicMeta(const std::string& title, const std::string& artist,
     const std::string directory = cacheDirectory();
     const std::string jsonPath = directory + key + ".json";
 
+    // In-memory hit: a replayed track answers instantly, without touching the
+    // SD card again.
+    {
+        auto& state = metaLookups();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        auto cached = state.done.find(key);
+        if (cached != state.done.end()) {
+            const MusicMeta meta = cached->second;
+            brls::sync([onDone, meta] {
+                if (onDone) onDone(meta);
+            });
+            return;
+        }
+    }
+
     MusicMeta cached;
     if (readCache(jsonPath, cached)) {
+        {
+            auto& state = metaLookups();
+            std::lock_guard<std::mutex> lock(state.mutex);
+            state.done[key] = cached;
+        }
         // Still on the UI thread here; keep the contract identical either way.
         brls::sync([onDone, cached] {
             if (onDone) onDone(cached);
@@ -130,7 +183,19 @@ void fetchMusicMeta(const std::string& title, const std::string& artist,
         return;
     }
 
-    cpr::async([key, directory, jsonPath, title, artist, onDone] {
+    // One network lookup per track: later callers queue behind the first.
+    {
+        auto& state = metaLookups();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        auto inFlight = state.pending.find(key);
+        if (inFlight != state.pending.end()) {
+            inFlight->second.push_back(std::move(onDone));
+            return;
+        }
+        state.pending[key].push_back(std::move(onDone));
+    }
+
+    cpr::async([key, directory, jsonPath, title, artist] {
         MusicMeta meta;
         std::string coverName;
 
@@ -171,24 +236,43 @@ void fetchMusicMeta(const std::string& title, const std::string& artist,
         if (!artwork.empty()) {
             coverName = key + ".jpg";
             const std::string coverPath = directory + coverName;
-            nxkit::HttpClient downloader;
-            downloader.setHeader("User-Agent",
-                                 "AnyCloud/2.2 (Nintendo Switch)");
-            nxkit::HttpResult image = downloader.get(largeArtwork(artwork), {},
-                                                     12000);
-            if (image.ok && !image.body.empty() &&
-                writeFile(coverPath, image.body))
+            // A previous build may have cached the cover without the JSON.
+            std::string existing;
+            if (readFile(coverPath, existing) && !existing.empty()) {
                 meta.coverPath = coverPath;
-            else
-                coverName.clear();
+            } else {
+                nxkit::HttpClient downloader;
+                downloader.setHeader("User-Agent",
+                                     "AnyCloud/2.2 (Nintendo Switch)");
+                nxkit::HttpResult image =
+                    downloader.get(largeArtwork(artwork), {}, 12000);
+                if (image.ok && !image.body.empty() &&
+                    writeFile(coverPath, image.body))
+                    meta.coverPath = coverPath;
+                else
+                    coverName.clear();
+            }
         }
 
         // A miss is cached too, so a track without a match is not queried on
         // every replay.
         writeCache(jsonPath, key, meta, coverName);
 
-        brls::sync([onDone, meta] {
-            if (onDone) onDone(meta);
+        auto& state = metaLookups();
+        std::vector<std::function<void(const MusicMeta&)>> waiters;
+        {
+            std::lock_guard<std::mutex> lock(state.mutex);
+            state.done[key] = meta;
+            auto inFlight = state.pending.find(key);
+            if (inFlight != state.pending.end()) {
+                waiters = std::move(inFlight->second);
+                state.pending.erase(inFlight);
+            }
+        }
+        if (waiters.empty()) return;
+        brls::sync([waiters, meta] {
+            for (const auto& callback : waiters)
+                if (callback) callback(meta);
         });
     });
 }
@@ -202,12 +286,31 @@ void fetchLyrics(const std::string& title, const std::string& artist,
     const std::string directory = cacheDirectory();
     const std::string path = directory + key + ".lrc";
 
+    // In-memory hit first: replaying a track never re-reads the lyrics file.
+    {
+        auto& state = lyricsLookups();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        auto cached = state.done.find(key);
+        if (cached != state.done.end()) {
+            const std::string lyrics = cached->second;
+            brls::sync([onDone, lyrics] {
+                if (onDone) onDone(lyrics);
+            });
+            return;
+        }
+    }
+
     std::string cached;
     if (readFile(path, cached)) {
         if (!cached.empty()) {
             // The empty string tells the caller there is nothing to show.
             const std::string lyrics =
                 cached == kLyricsMiss ? std::string() : cached;
+            {
+                auto& state = lyricsLookups();
+                std::lock_guard<std::mutex> lock(state.mutex);
+                state.done[key] = lyrics;
+            }
             brls::sync([onDone, lyrics] {
                 if (onDone) onDone(lyrics);
             });
@@ -217,7 +320,19 @@ void fetchLyrics(const std::string& title, const std::string& artist,
         remove(path.c_str());
     }
 
-    cpr::async([key, directory, path, title, artist, album, duration, onDone] {
+    // One network lookup per track: later callers queue behind the first.
+    {
+        auto& state = lyricsLookups();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        auto inFlight = state.pending.find(key);
+        if (inFlight != state.pending.end()) {
+            inFlight->second.push_back(std::move(onDone));
+            return;
+        }
+        state.pending[key].push_back(std::move(onDone));
+    }
+
+    cpr::async([key, directory, path, title, artist, album, duration] {
         nxkit::HttpClient client;
         client.setHeader("User-Agent", "AnyCloud/2.2 (Nintendo Switch)");
         client.setTimeout(7000);
@@ -272,8 +387,21 @@ void fetchLyrics(const std::string& title, const std::string& artist,
         (void)key;
         (void)directory;
 
-        brls::sync([onDone, lyrics] {
-            if (onDone) onDone(lyrics);
+        auto& state = lyricsLookups();
+        std::vector<std::function<void(const std::string&)>> waiters;
+        {
+            std::lock_guard<std::mutex> lock(state.mutex);
+            state.done[key] = lyrics;
+            auto inFlight = state.pending.find(key);
+            if (inFlight != state.pending.end()) {
+                waiters = std::move(inFlight->second);
+                state.pending.erase(inFlight);
+            }
+        }
+        if (waiters.empty()) return;
+        brls::sync([waiters, lyrics] {
+            for (const auto& callback : waiters)
+                if (callback) callback(lyrics);
         });
     });
 }

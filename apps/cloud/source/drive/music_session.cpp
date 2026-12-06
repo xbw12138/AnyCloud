@@ -10,6 +10,7 @@
 
 #include <borealis.hpp>
 
+#include "cloud/drive/listening_store.hpp"
 #include "cloud/drive/playback_store.hpp"
 #include "cloud/pages/player_page.hpp"
 #include "cloud/util/audio_name.hpp"
@@ -56,6 +57,10 @@ void MusicSession::setTrack(const std::string& title,
     this->playlist = playlist;
     this->index = index;
     this->activeFlag = true;
+    // Keep the shelf's "recently played" strip in sync with every queue the
+    // audio player opens (and with track changes inside a queue).
+    ListeningStore::instance().record(this->provider, this->playlist,
+                                      this->index);
 }
 
 void MusicSession::setPlaying(bool value) {

@@ -28,18 +28,24 @@
 
 #include "cpr/async.h"
 #include "cloud/drive/drive_manager.hpp"
+#include "cloud/drive/local_provider.hpp"
 #include "cloud/drive/playback_store.hpp"
 #include "cloud/drive/recent_store.hpp"
 #include "cloud/drive/download_manager.hpp"
 #include "cloud/main_activity.hpp"
 #include "cloud/pages/image_viewer.hpp"
+#include "cloud/pages/comic_reader.hpp"
+#include "cloud/pages/pdf_viewer.hpp"
+#include "cloud/pages/text_reader.hpp"
 #include "cloud/pages/local_dir_page.hpp"
 #include "cloud/pages/local_file_picker.hpp"
 #include "cloud/pages/login_page.hpp"
 #include "cloud/pages/player_page.hpp"
 #include "cloud/ui/cloud_empty_view.hpp"
 #include "cloud/ui/popup.hpp"
+#include "cloud/util/book_library.hpp"
 #include "cloud/util/media_order.hpp"
+#include "cloud/util/video_meta.hpp"
 #include "nxkit/http_client.hpp"
 #include "nxkit/http_log.hpp"
 #include "nxkit/paths.hpp"
@@ -69,13 +75,529 @@ static void listLog(const std::string& line) {
 }
 
 static const int kPageSize = 50;
+
+namespace {
+
+/// Relative label used by the recent timeline.
+std::string listeningWhen(int64_t seconds) {
+    if (seconds <= 0) return std::string();
+    const int64_t now = (int64_t)time(nullptr);
+    if (now < seconds) return std::string();
+    struct tm todayInfo;
+    struct tm thenInfo;
+    time_t nowTime = (time_t)now;
+    time_t thenTime = (time_t)seconds;
+    localtime_r(&nowTime, &todayInfo);
+    localtime_r(&thenTime, &thenInfo);
+    if (todayInfo.tm_year == thenInfo.tm_year &&
+        todayInfo.tm_yday == thenInfo.tm_yday)
+        return "cloud/book/listen_today"_i18n;
+    const int64_t days = (now - seconds) / 86400;
+    if (todayInfo.tm_year == thenInfo.tm_year &&
+        todayInfo.tm_yday - thenInfo.tm_yday == 1)
+        return "cloud/book/listen_yesterday"_i18n;
+    if (days < 7 && days > 0)
+        return brls::getStr("cloud/book/listen_days_ago", (int)days);
+    char buffer[32];
+    strftime(buffer, sizeof(buffer), "%Y-%m-%d", &thenInfo);
+    return buffer;
+}
+
+NVGcolor albumCoverColor(const std::string& name) {
+    uint32_t hash = 2166136261u;
+    for (unsigned char c : name) {
+        hash ^= c;
+        hash *= 16777619u;
+    }
+    static const NVGcolor colors[] = {
+        nvgRGB(64, 92, 138),  nvgRGB(130, 92, 58), nvgRGB(62, 118, 96),
+        nvgRGB(116, 66, 108), nvgRGB(132, 76, 62), nvgRGB(76, 86, 118),
+    };
+    return colors[hash % 6];
+}
+
+/// First few UTF-8 characters of an album name, used as cover glyphs.
+std::string coverGlyphs(const std::string& text) {
+    std::string glyphs;
+    for (size_t i = 0; i < text.size() && glyphs.size() < 9;) {
+        size_t length = 1;
+        const unsigned char lead = (unsigned char)text[i];
+        if (lead >= 0xF0)
+            length = 4;
+        else if (lead >= 0xE0)
+            length = 3;
+        else if (lead >= 0xC0)
+            length = 2;
+        glyphs += text.substr(i, length);
+        i += length;
+        if (glyphs.size() >= 6) break;
+    }
+    return glyphs.empty() ? "♪" : glyphs;
+}
+
+}  // namespace
+
 // Tile height: 124px poster cover plus two lines of text.
 static const float kGridRowHeight = 196;
 // Single column row height.
 static const float kListRowHeight  = 96;
-// The home screen only ever shows the last handful of videos: three rows of
-// four tiles.
-static const size_t kHomeMaxItems = 12;
+// The home timeline interleaves videos and albums, so it holds more entries
+// than the old video-only wall.
+static const size_t kHomeMaxItems = 30;
+
+/// Cover image drawn with rounded corners. brls::Image cannot follow the
+/// card's radii, which would let the cover bleed over the tile corners.
+class CoverImageView : public brls::View {
+public:
+    ~CoverImageView() override {
+        // Do not invalidate here: the parent may already be gone.
+        if (this->texture > 0) {
+            if (NVGcontext* vg = brls::Application::getNVGContext())
+                nvgDeleteImage(vg, this->texture);
+        }
+    }
+
+    void setCornerRadii(float top, float bottom) {
+        this->setCornerRadii(top, top, bottom, bottom);
+    }
+
+    void setCornerRadii(float topLeft, float topRight, float bottomRight,
+                        float bottomLeft) {
+        if (this->radiusTL == topLeft && this->radiusTR == topRight &&
+            this->radiusBR == bottomRight && this->radiusBL == bottomLeft)
+            return;
+        this->radiusTL = topLeft;
+        this->radiusTR = topRight;
+        this->radiusBR = bottomRight;
+        this->radiusBL = bottomLeft;
+        this->invalidate();
+    }
+
+    void clearImage() {
+        if (this->texture <= 0) return;
+        if (NVGcontext* vg = brls::Application::getNVGContext())
+            nvgDeleteImage(vg, this->texture);
+        this->texture = 0;
+        this->invalidate();
+    }
+
+    bool setImageData(const std::string& bytes) {
+        if (bytes.empty()) return false;
+        NVGcontext* vg = brls::Application::getNVGContext();
+        if (!vg) return false;
+        this->clearImage();
+        int texture = 0;
+#ifdef CLOUD_HAS_WEBP
+        // Quark hands out WebP covers, which the bundled stb_image rejects.
+        if (bytes.size() > 12 && bytes.compare(0, 4, "RIFF") == 0 &&
+            bytes.compare(8, 4, "WEBP") == 0) {
+            int width = 0;
+            int height = 0;
+            uint8_t* pixels = WebPDecodeRGBA(
+                reinterpret_cast<const uint8_t*>(bytes.data()),
+                bytes.size(), &width, &height);
+            if (pixels) {
+                texture = nvgCreateImageRGBA(vg, width, height, 0, pixels);
+                WebPFree(pixels);
+            }
+        }
+#endif
+        if (texture <= 0)
+            texture = nvgCreateImageMem(vg, 0, (unsigned char*)bytes.data(),
+                                        (int)bytes.size());
+        if (texture <= 0) return false;
+        this->texture = texture;
+        this->invalidate();
+        return true;
+    }
+
+    void draw(NVGcontext* vg, float x, float y, float width, float height,
+              brls::Style style, brls::FrameContext* ctx) override {
+        if (this->texture <= 0 || width <= 0 || height <= 0) return;
+        int imageWidth = 0;
+        int imageHeight = 0;
+        nvgImageSize(vg, this->texture, &imageWidth, &imageHeight);
+        if (imageWidth <= 0 || imageHeight <= 0) return;
+        // Cover fit: scale up and crop the overflow around the center.
+        float scale = std::max(width / (float)imageWidth,
+                               height / (float)imageHeight);
+        float drawWidth = imageWidth * scale;
+        float drawHeight = imageHeight * scale;
+        float ox = x + (width - drawWidth) * 0.5f;
+        float oy = y + (height - drawHeight) * 0.5f;
+
+        nvgBeginPath(vg);
+        nvgRoundedRectVarying(vg, x, y, width, height, this->radiusTL,
+                              this->radiusTR, this->radiusBR, this->radiusBL);
+        nvgFillPaint(vg, nvgImagePattern(vg, ox, oy, drawWidth, drawHeight, 0,
+                                         this->texture, 1.0f));
+        nvgFill(vg);
+    }
+
+private:
+    int texture = 0;
+    float radiusTL = 0;
+    float radiusTR = 0;
+    float radiusBR = 0;
+    float radiusBL = 0;
+};
+
+/// Encoded bytes of a local cover file, kept in memory so scrolling the album
+/// wall does not re-read the SD card on every cell rebind.
+const std::string& localCoverBytes(const std::string& path) {
+    static std::unordered_map<std::string, std::string> cache;
+    auto it = cache.find(path);
+    if (it != cache.end()) return it->second;
+    std::string bytes;
+    if (FILE* file = fopen(path.c_str(), "rb")) {
+        char buffer[16384];
+        size_t read = 0;
+        while ((read = fread(buffer, 1, sizeof(buffer), file)) > 0)
+            bytes.append(buffer, read);
+        fclose(file);
+    }
+    return cache.emplace(path, std::move(bytes)).first->second;
+}
+
+/// One entry of the unified Recent timeline: a video file, an album or a book.
+struct RecentTimelineItem {
+    bool album = false;
+    bool book = false;
+    DriveFile file;
+    size_t albumIndex = 0;
+    size_t bookIndex = 0;
+    int64_t when = 0;
+    std::string key;
+};
+
+/// Album tile of the recent wall. Uses the same poster proportions as the
+/// video tiles so the two kinds sit side by side without looking bolted on.
+class RecentAlbumCell : public RecyclingGridItem {
+public:
+    explicit RecentAlbumCell(FileListPage* page) : page(page) {
+        brls::Theme theme = brls::Application::getTheme();
+        this->setFocusable(true);
+        this->setAxis(brls::Axis::COLUMN);
+        this->setAlignItems(brls::AlignItems::FLEX_START);
+        this->setPadding(0);
+        this->setCornerRadius(18);
+        this->setHighlightCornerRadius(18);
+        this->setBackgroundColor(theme["cloud/surface"]);
+
+        // Poster cover: flat colored sleeve with the album initials.
+        this->cover = new brls::Box(brls::Axis::ROW);
+        this->cover->setWidthPercentage(100);
+        this->cover->setHeight(124);
+        this->cover->setCornerRadius(18);
+        this->cover->setClipsToBounds(true);
+        this->cover->setJustifyContent(brls::JustifyContent::CENTER);
+        this->cover->setAlignItems(brls::AlignItems::CENTER);
+        this->addView(this->cover);
+
+        // Scraped artwork fills the sleeve; without it the coloured glyph
+        // below stays as the generated cover. Drawn with rounded top corners
+        // so it follows the card instead of squaring it off.
+        this->image = new CoverImageView();
+        this->image->setWidthPercentage(100);
+        this->image->setHeight(124);
+        this->image->setCornerRadii(18, 0);
+        this->image->setVisibility(brls::Visibility::GONE);
+        this->cover->addView(this->image);
+
+        this->glyph = new brls::Label();
+        this->glyph->setFontSize(34);
+        this->glyph->setTextColor(nvgRGBA(255, 255, 255, 236));
+        this->cover->addView(this->glyph);
+
+        // Small "album" chip so a colored sleeve never reads as a broken
+        // video thumbnail.
+        this->chip = new brls::Box(brls::Axis::ROW);
+        this->chip->setPositionType(brls::PositionType::ABSOLUTE);
+        this->chip->setPositionTop(8);
+        this->chip->setPositionLeft(8);
+        this->chip->setAlignItems(brls::AlignItems::CENTER);
+        this->chip->setHeight(20);
+        this->chip->setPadding(0, 8, 0, 8);
+        this->chip->setCornerRadius(10);
+        this->chip->setBackgroundColor(nvgRGBA(0, 0, 0, 140));
+        this->cover->addView(this->chip);
+
+        this->chipLabel = new brls::Label();
+        this->chipLabel->setText("cloud/book/album"_i18n);
+        this->chipLabel->setFontSize(11);
+        this->chipLabel->setHeight(15);
+        this->chipLabel->setTextColor(nvgRGB(255, 255, 255));
+        this->chip->addView(this->chipLabel);
+
+        // A quiet music note in the corner, like a sleeve imprint.
+        brls::Label* note = new brls::Label();
+        note->setPositionType(brls::PositionType::ABSOLUTE);
+        note->setPositionBottom(10);
+        note->setPositionRight(12);
+        note->setText("♪");
+        note->setFontSize(20);
+        note->setTextColor(nvgRGBA(255, 255, 255, 130));
+        this->cover->addView(note);
+
+        this->textBox = new brls::Box(brls::Axis::COLUMN);
+        this->textBox->setPadding(12, 16, 14, 16);
+        this->addView(this->textBox);
+
+        this->title = new brls::Label();
+        this->title->setFontSize(18);
+        this->title->setSingleLine(true);
+        this->title->setAnimated(true);
+        this->title->setTextColor(theme["cloud/text"]);
+        this->textBox->addView(this->title);
+
+        this->meta = new brls::Label();
+        this->meta->setFontSize(12);
+        this->meta->setMarginTop(3);
+        this->meta->setSingleLine(true);
+        this->meta->setTextColor(theme["cloud/text_secondary"]);
+        this->textBox->addView(this->meta);
+
+        this->registerAction(
+            "cloud/files/more"_i18n, brls::BUTTON_X,
+            [this](brls::View*) -> bool {
+                this->page->showItemActions(this->getIndex());
+                return true;
+            },
+            false);
+    }
+
+    void setAlbum(const ListeningAlbum& album) {
+        this->title->setText(album.name);
+        bool painted = false;
+        if (!album.coverPath.empty() &&
+            access(album.coverPath.c_str(), R_OK) == 0) {
+            const std::string& bytes = localCoverBytes(album.coverPath);
+            painted = !bytes.empty() && this->image->setImageData(bytes);
+        }
+        if (painted) {
+            this->image->setVisibility(brls::Visibility::VISIBLE);
+            this->glyph->setVisibility(brls::Visibility::GONE);
+            this->cover->setBackgroundColor(nvgRGBA(0, 0, 0, 0));
+        } else {
+            this->image->clearImage();
+            this->image->setVisibility(brls::Visibility::GONE);
+            this->glyph->setVisibility(brls::Visibility::VISIBLE);
+            this->cover->setBackgroundColor(albumCoverColor(album.name));
+            this->glyph->setText(coverGlyphs(album.name));
+        }
+
+        std::string meta =
+            brls::getStr("cloud/book/album_tracks", (int)album.tracks.size());
+        const std::string when = listeningWhen(album.lastPlayedAt);
+        if (!when.empty()) meta += "  ·  " + when;
+        if (!album.provider.empty()) meta += "  ·  " + album.provider;
+        this->meta->setText(meta);
+        this->refreshFocusStyle();
+    }
+
+    void onFocusGained() override {
+        RecyclingGridItem::onFocusGained();
+        this->refreshFocusStyle();
+        this->page->noteCellFocus(this->getIndex());
+    }
+
+    void onFocusLost() override {
+        RecyclingGridItem::onFocusLost();
+        this->refreshFocusStyle();
+    }
+
+    static RecyclingGridItem* create(FileListPage* page) {
+        return new RecentAlbumCell(page);
+    }
+
+private:
+    void refreshFocusStyle() {
+        brls::Theme theme = brls::Application::getTheme();
+        bool selected = this->isFocused();
+        this->setBackgroundColor(selected ? theme["cloud/surface_alt"]
+                                          : theme["cloud/surface"]);
+        this->setBorderColor(theme["brls/accent"]);
+        this->setBorderThickness(selected ? 2.0f : 0.0f);
+    }
+
+    FileListPage* page;
+    brls::Box* cover = nullptr;
+    CoverImageView* image = nullptr;
+    brls::Label* glyph = nullptr;
+    brls::Box* chip = nullptr;
+    brls::Label* chipLabel = nullptr;
+    brls::Box* textBox = nullptr;
+    brls::Label* title = nullptr;
+    brls::Label* meta = nullptr;
+};
+
+/// Recently read book tile. Shares the poster proportions of videos and albums
+/// so the three kinds read as one wall instead of two stacked designs.
+class RecentBookCell : public RecyclingGridItem {
+public:
+    explicit RecentBookCell(FileListPage* page) : page(page) {
+        brls::Theme theme = brls::Application::getTheme();
+        this->setFocusable(true);
+        this->setAxis(brls::Axis::COLUMN);
+        this->setAlignItems(brls::AlignItems::FLEX_START);
+        this->setPadding(0);
+        this->setCornerRadius(18);
+        this->setHighlightCornerRadius(18);
+        this->setBackgroundColor(theme["cloud/surface"]);
+
+        this->cover = new brls::Box(brls::Axis::ROW);
+        this->cover->setWidthPercentage(100);
+        this->cover->setHeight(124);
+        this->cover->setCornerRadius(18);
+        this->cover->setClipsToBounds(true);
+        this->cover->setJustifyContent(brls::JustifyContent::CENTER);
+        this->cover->setAlignItems(brls::AlignItems::CENTER);
+        this->addView(this->cover);
+
+        this->image = new brls::Image();
+        this->image->setWidthPercentage(100);
+        this->image->setHeight(124);
+        this->image->setScalingType(brls::ImageScalingType::FILL);
+        this->image->setVisibility(brls::Visibility::GONE);
+        this->cover->addView(this->image);
+
+        this->glyph = new brls::Label();
+        this->glyph->setFontSize(34);
+        this->glyph->setTextColor(nvgRGBA(255, 255, 255, 236));
+        this->cover->addView(this->glyph);
+
+        this->chip = new brls::Box(brls::Axis::ROW);
+        this->chip->setPositionType(brls::PositionType::ABSOLUTE);
+        this->chip->setPositionTop(8);
+        this->chip->setPositionLeft(8);
+        this->chip->setAlignItems(brls::AlignItems::CENTER);
+        this->chip->setHeight(20);
+        this->chip->setPadding(0, 8, 0, 8);
+        this->chip->setCornerRadius(10);
+        this->chip->setBackgroundColor(nvgRGBA(0, 0, 0, 140));
+        this->cover->addView(this->chip);
+
+        this->chipLabel = new brls::Label();
+        this->chipLabel->setText("cloud/recent/book_badge"_i18n);
+        this->chipLabel->setFontSize(11);
+        this->chipLabel->setHeight(15);
+        this->chipLabel->setTextColor(nvgRGB(255, 255, 255));
+        this->chip->addView(this->chipLabel);
+
+        // Thin reading-progress bar pinned to the bottom of the cover.
+        this->progress = new brls::Box(brls::Axis::ROW);
+        this->progress->setPositionType(brls::PositionType::ABSOLUTE);
+        this->progress->setPositionBottom(0);
+        this->progress->setPositionLeft(0);
+        this->progress->setWidthPercentage(100);
+        this->progress->setHeight(4);
+        this->progress->setBackgroundColor(nvgRGBA(255, 255, 255, 45));
+        this->progress->setVisibility(brls::Visibility::GONE);
+        this->cover->addView(this->progress);
+
+        this->progressFill = new brls::Box();
+        this->progressFill->setHeight(4);
+        this->progressFill->setBackgroundColor(theme["brls/accent"]);
+        this->progress->addView(this->progressFill);
+
+        this->textBox = new brls::Box(brls::Axis::COLUMN);
+        this->textBox->setPadding(12, 16, 14, 16);
+        this->addView(this->textBox);
+
+        this->title = new brls::Label();
+        this->title->setFontSize(18);
+        this->title->setSingleLine(true);
+        this->title->setTextColor(theme["cloud/text"]);
+        this->textBox->addView(this->title);
+
+        this->meta = new brls::Label();
+        this->meta->setFontSize(12);
+        this->meta->setMarginTop(3);
+        this->meta->setSingleLine(true);
+        this->meta->setTextColor(theme["cloud/text_secondary"]);
+        this->textBox->addView(this->meta);
+
+        this->registerAction(
+            "cloud/files/more"_i18n, brls::BUTTON_X,
+            [this](brls::View*) -> bool {
+                this->page->showItemActions(this->getIndex());
+                return true;
+            },
+            false);
+    }
+
+    void setBook(const BookEntry& book) {
+        this->title->setText(book.title);
+        if (!book.coverPath.empty()) {
+            this->image->setImageFromFile(book.coverPath);
+            this->image->setVisibility(brls::Visibility::VISIBLE);
+            this->glyph->setVisibility(brls::Visibility::GONE);
+            this->cover->setBackgroundColor(nvgRGBA(0, 0, 0, 0));
+        } else {
+            this->image->setVisibility(brls::Visibility::GONE);
+            this->glyph->setVisibility(brls::Visibility::VISIBLE);
+            this->cover->setBackgroundColor(albumCoverColor(book.title));
+            this->glyph->setText(coverGlyphs(book.title));
+        }
+
+        std::string state;
+        if (book.progress >= 0.995)
+            state = "cloud/book/finished"_i18n;
+        else if (book.progress <= 0.001)
+            state = "cloud/book/unread"_i18n;
+        else
+            state = brls::getStr("cloud/book/read_percent",
+                                 (int)(book.progress * 100 + 0.5));
+        const std::string when = listeningWhen(book.lastReadAt);
+        if (!when.empty()) state += "  ·  " + when;
+        this->meta->setText(state);
+
+        const float ratio =
+            (float)std::clamp(book.progress, 0.0, 1.0);
+        this->progressFill->setWidthPercentage(ratio * 100);
+        this->progress->setVisibility(ratio > 0.001
+                                          ? brls::Visibility::VISIBLE
+                                          : brls::Visibility::GONE);
+        this->refreshFocusStyle();
+    }
+
+    void onFocusGained() override {
+        RecyclingGridItem::onFocusGained();
+        this->refreshFocusStyle();
+        this->page->noteCellFocus(this->getIndex());
+    }
+
+    void onFocusLost() override {
+        RecyclingGridItem::onFocusLost();
+        this->refreshFocusStyle();
+    }
+
+    static RecyclingGridItem* create(FileListPage* page) {
+        return new RecentBookCell(page);
+    }
+
+private:
+    void refreshFocusStyle() {
+        brls::Theme theme = brls::Application::getTheme();
+        bool selected = this->isFocused();
+        this->setBackgroundColor(selected ? theme["cloud/surface_alt"]
+                                          : theme["cloud/surface"]);
+        this->setBorderColor(theme["brls/accent"]);
+        this->setBorderThickness(selected ? 2.0f : 0.0f);
+    }
+
+    FileListPage* page;
+    brls::Box* cover = nullptr;
+    brls::Image* image = nullptr;
+    brls::Label* glyph = nullptr;
+    brls::Box* chip = nullptr;
+    brls::Label* chipLabel = nullptr;
+    brls::Box* progress = nullptr;
+    brls::Box* progressFill = nullptr;
+    brls::Box* textBox = nullptr;
+    brls::Label* title = nullptr;
+    brls::Label* meta = nullptr;
+};
 
 static std::string lowerName(const std::string& name) {
     std::string value = name;
@@ -433,103 +955,6 @@ private:
     bool diskReady = false;
 };
 
-/// Cover image drawn with rounded corners. brls::Image cannot follow the
-/// card's radii, which would let the cover bleed over the tile corners.
-class CoverImageView : public brls::View {
-public:
-    ~CoverImageView() override {
-        // Do not invalidate here: the parent may already be gone.
-        if (this->texture > 0) {
-            if (NVGcontext* vg = brls::Application::getNVGContext())
-                nvgDeleteImage(vg, this->texture);
-        }
-    }
-
-    void setCornerRadii(float top, float bottom) {
-        this->setCornerRadii(top, top, bottom, bottom);
-    }
-
-    void setCornerRadii(float topLeft, float topRight, float bottomRight,
-                        float bottomLeft) {
-        if (this->radiusTL == topLeft && this->radiusTR == topRight &&
-            this->radiusBR == bottomRight && this->radiusBL == bottomLeft)
-            return;
-        this->radiusTL = topLeft;
-        this->radiusTR = topRight;
-        this->radiusBR = bottomRight;
-        this->radiusBL = bottomLeft;
-        this->invalidate();
-    }
-
-    void clearImage() {
-        if (this->texture <= 0) return;
-        if (NVGcontext* vg = brls::Application::getNVGContext())
-            nvgDeleteImage(vg, this->texture);
-        this->texture = 0;
-        this->invalidate();
-    }
-
-    bool setImageData(const std::string& bytes) {
-        if (bytes.empty()) return false;
-        NVGcontext* vg = brls::Application::getNVGContext();
-        if (!vg) return false;
-        this->clearImage();
-        int texture = 0;
-#ifdef CLOUD_HAS_WEBP
-        // Quark hands out WebP covers, which the bundled stb_image rejects.
-        if (bytes.size() > 12 && bytes.compare(0, 4, "RIFF") == 0 &&
-            bytes.compare(8, 4, "WEBP") == 0) {
-            int width = 0;
-            int height = 0;
-            uint8_t* pixels = WebPDecodeRGBA(
-                reinterpret_cast<const uint8_t*>(bytes.data()),
-                bytes.size(), &width, &height);
-            if (pixels) {
-                texture = nvgCreateImageRGBA(vg, width, height, 0, pixels);
-                WebPFree(pixels);
-            }
-        }
-#endif
-        if (texture <= 0)
-            texture = nvgCreateImageMem(vg, 0, (unsigned char*)bytes.data(),
-                                        (int)bytes.size());
-        if (texture <= 0) return false;
-        this->texture = texture;
-        this->invalidate();
-        return true;
-    }
-
-    void draw(NVGcontext* vg, float x, float y, float width, float height,
-              brls::Style style, brls::FrameContext* ctx) override {
-        if (this->texture <= 0 || width <= 0 || height <= 0) return;
-        int imageWidth = 0;
-        int imageHeight = 0;
-        nvgImageSize(vg, this->texture, &imageWidth, &imageHeight);
-        if (imageWidth <= 0 || imageHeight <= 0) return;
-        // Cover fit: scale up and crop the overflow around the center.
-        float scale = std::max(width / (float)imageWidth,
-                               height / (float)imageHeight);
-        float drawWidth = imageWidth * scale;
-        float drawHeight = imageHeight * scale;
-        float ox = x + (width - drawWidth) * 0.5f;
-        float oy = y + (height - drawHeight) * 0.5f;
-
-        nvgBeginPath(vg);
-        nvgRoundedRectVarying(vg, x, y, width, height, this->radiusTL,
-                              this->radiusTR, this->radiusBR, this->radiusBL);
-        nvgFillPaint(vg, nvgImagePattern(vg, ox, oy, drawWidth, drawHeight, 0,
-                                         this->texture, 1.0f));
-        nvgFill(vg);
-    }
-
-private:
-    int texture = 0;
-    float radiusTL = 0;
-    float radiusTR = 0;
-    float radiusBR = 0;
-    float radiusBL = 0;
-};
-
 /// Adds a cover cache decision or a rejected body to the in-app network log.
 static void logThumb(const char* method, const std::string& url, bool ok, size_t bytes,
                      const std::string& note, const std::string& snippet = "") {
@@ -850,7 +1275,14 @@ private:
         const uint64_t generation = ++this->coverGeneration;
         this->cover->clearImage();
         this->badge->setVisibility(brls::Visibility::VISIBLE);
-        if (file.isDir || file.thumb.empty()) return;
+        if (file.isDir) return;
+        if (file.thumb.empty()) {
+            // Shares expose no thumbnail, so movies get a scraped poster
+            // instead of the generic badge.
+            if (file.mediaKind() == MediaKind::Video)
+                this->loadScrapedCover(file, generation);
+            return;
+        }
 
         const std::string url = file.thumb;
         std::string cached;
@@ -878,6 +1310,23 @@ private:
         this->badge->setVisibility(brls::Visibility::GONE);
         this->invalidate();
         return true;
+    }
+
+    /// Poster scraped from the file / folder name and cached on the SD card.
+    /// The fetcher hands back encoded bytes, so the cell only uploads a
+    /// texture and a recycled cell is harmless.
+    void loadScrapedCover(const DriveFile& file, uint64_t generation) {
+        cloud::fetchVideoCover(
+            file.name, file.parentName,
+            [this, weak = std::weak_ptr<bool>(this->alive), generation](
+                const std::string& bytes) {
+                auto alive = weak.lock();
+                if (!alive || !*alive) return;
+                if (generation != this->coverGeneration || bytes.empty())
+                    return;
+                if (this->applyCover(bytes, generation))
+                    this->badge->setVisibility(brls::Visibility::GONE);
+            });
     }
 
     void applyLayout() {
@@ -1000,8 +1449,96 @@ public:
 };
 
 // -----------------------------------------------------------------------------
-// FileListPage
+// RecentTimelineDataSource
 // -----------------------------------------------------------------------------
+
+/// Unified poster wall for the Recent tab: videos reuse FileRowCell, while
+/// albums and books use their own sleeves so all three kinds sit together.
+class RecentTimelineDataSource : public RecyclingGridDataSource {
+public:
+    explicit RecentTimelineDataSource(FileListPage* page) : page(page) {}
+
+    size_t getItemCount() override { return this->items.size(); }
+
+    RecyclingGridItem* cellForRow(RecyclingGrid* recycler,
+                                  size_t index) override {
+        if (index >= this->items.size()) return nullptr;
+        const RecentTimelineItem& item = this->items[index];
+        if (item.album) {
+            auto* cell = (RecentAlbumCell*)recycler->dequeueReusableCell(
+                "recent_album");
+            if (item.albumIndex < this->albums.size())
+                cell->setAlbum(this->albums[item.albumIndex]);
+            return cell;
+        }
+        if (item.book) {
+            auto* cell = (RecentBookCell*)recycler->dequeueReusableCell(
+                "recent_book");
+            if (item.bookIndex < this->books.size())
+                cell->setBook(this->books[item.bookIndex]);
+            return cell;
+        }
+        auto* cell = (FileRowCell*)recycler->dequeueReusableCell("file");
+        cell->setListMode(false);
+        cell->setFile(item.file);
+        return cell;
+    }
+
+    float heightForRow(RecyclingGrid*, size_t) override {
+        return kGridRowHeight;
+    }
+
+    void onItemSelected(RecyclingGrid*, size_t index) override {
+        this->page->openItem(index);
+    }
+
+    void clearData() override {
+        this->items.clear();
+        this->albums.clear();
+        this->books.clear();
+        this->videos.clear();
+    }
+
+    FileListPage* page;
+    std::vector<RecentTimelineItem> items;
+    std::vector<ListeningAlbum> albums;
+    std::vector<BookEntry> books;
+    /// Videos of the timeline, used as the player queue for a video row.
+    std::vector<DriveFile> videos;
+    std::string signature;
+};
+
+/// Music-album wall for the Albums tab: everything played from the shelf,
+/// newest first, so the tab works as "continue listening".
+class AlbumWallDataSource : public RecyclingGridDataSource {
+public:
+    explicit AlbumWallDataSource(FileListPage* page) : page(page) {}
+
+    size_t getItemCount() override { return this->albums.size(); }
+
+    RecyclingGridItem* cellForRow(RecyclingGrid* recycler,
+                                  size_t index) override {
+        if (index >= this->albums.size()) return nullptr;
+        auto* cell = (RecentAlbumCell*)recycler->dequeueReusableCell(
+            "recent_album");
+        cell->setAlbum(this->albums[index]);
+        return cell;
+    }
+
+    float heightForRow(RecyclingGrid*, size_t) override {
+        return kGridRowHeight;
+    }
+
+    void onItemSelected(RecyclingGrid*, size_t index) override {
+        this->page->openItem(index);
+    }
+
+    void clearData() override { this->albums.clear(); }
+
+    FileListPage* page;
+    std::vector<ListeningAlbum> albums;
+    std::string signature;
+};
 
 FileListPage::FileListPage() : mode(Mode::Browse) {
     this->provider = DriveManager::instance().current();
@@ -1053,8 +1590,8 @@ void FileListPage::loadThumbnail(
 
 void FileListPage::willAppear(bool resetState) {
     brls::Box::willAppear(resetState);
-    // Recent views are local, refresh them whenever the tab is shown again.
-    if (this->mode == Mode::Recent) {
+    // Recent / album walls are local, refresh them whenever the tab is shown.
+    if (this->mode == Mode::Recent || this->mode == Mode::Albums) {
         this->refresh();
         return;
     }
@@ -1122,8 +1659,8 @@ brls::View* FileListPage::getNextFocus(brls::FocusDirection direction,
 void FileListPage::setup() {
     this->setAxis(brls::Axis::COLUMN);
 
-    // The recent tab is the TV home screen, not a file listing.
-    if (this->mode == Mode::Recent) {
+    // The recent / album tabs are home-style walls, not file listings.
+    if (this->mode == Mode::Recent || this->mode == Mode::Albums) {
         this->buildHome();
         return;
     }
@@ -1290,19 +1827,41 @@ void FileListPage::buildGrid() {
     // This page draws its own empty-state illustration; the grid's built-in
     // placeholder would flash while a folder is loading.
     this->grid->setHintEnabled(false);
-    this->grid->spanCount          = this->listMode ? 1 : 4;
+    // The recent / album walls are always four-column poster grids; the
+    // browser keeps its list / grid toggle.
+    const bool singleColumn = this->mode == Mode::Browse && this->listMode;
+    this->grid->spanCount          = singleColumn ? 1 : 4;
     this->grid->estimatedRowHeight =
-        this->listMode ? kListRowHeight : kGridRowHeight;
-    this->grid->estimatedRowSpace = this->listMode ? 8 : 14;
+        singleColumn ? kListRowHeight : kGridRowHeight;
+    this->grid->estimatedRowSpace = singleColumn ? 8 : 14;
     this->grid->setPaddingTop(4);
     this->grid->setPaddingBottom(32);
     this->grid->setPaddingLeft(40);
     this->grid->setPaddingRight(40);
 
-    auto* source = new FileListDataSource(this);
-    this->dataSource = source;
-    this->grid->registerCell("file", [this] { return FileRowCell::create(this); });
-    this->grid->setDataSource(source);
+    if (this->mode == Mode::Recent) {
+        auto* source = new RecentTimelineDataSource(this);
+        this->dataSource = source;
+        this->grid->registerCell(
+            "file", [this] { return FileRowCell::create(this); });
+        this->grid->registerCell(
+            "recent_album", [this] { return RecentAlbumCell::create(this); });
+        this->grid->registerCell(
+            "recent_book", [this] { return RecentBookCell::create(this); });
+        this->grid->setDataSource(source);
+    } else if (this->mode == Mode::Albums) {
+        auto* source = new AlbumWallDataSource(this);
+        this->dataSource = source;
+        this->grid->registerCell(
+            "recent_album", [this] { return RecentAlbumCell::create(this); });
+        this->grid->setDataSource(source);
+    } else {
+        auto* source = new FileListDataSource(this);
+        this->dataSource = source;
+        this->grid->registerCell(
+            "file", [this] { return FileRowCell::create(this); });
+        this->grid->setDataSource(source);
+    }
     // Recent never pages: loadNextPage() returns immediately there.
     this->grid->onNextPage([this] { this->loadNextPage(); });
 
@@ -1310,21 +1869,30 @@ void FileListPage::buildGrid() {
 }
 
 void FileListPage::buildHome() {
-    // The recent tab reuses the file browser grid so both tabs share the same
-    // look and the same grid focus handling (DPAD and analog stick).
+    // The recent / album tabs reuse the file browser grid so all tabs share the
+    // same look and the same grid focus handling (DPAD and analog stick).
     this->buildGrid();
 
     this->emptyView = new CloudEmptyView();
     this->emptyView->setVisibility(brls::Visibility::GONE);
     this->addView(this->emptyView);
 
-    // Y clears the whole list; X on an item offers a per-entry removal.
-    this->registerAction(
-        "cloud/recent/clear"_i18n, brls::BUTTON_Y,
-        [this](brls::View*) -> bool {
-            this->confirmClearRecent();
-            return true;
-        });
+    // Y clears the whole wall; X on an item offers a per-entry removal.
+    if (this->mode == Mode::Albums) {
+        this->registerAction(
+            "cloud/albums/clear"_i18n, brls::BUTTON_Y,
+            [this](brls::View*) -> bool {
+                this->confirmClearAlbums();
+                return true;
+            });
+    } else {
+        this->registerAction(
+            "cloud/recent/clear"_i18n, brls::BUTTON_Y,
+            [this](brls::View*) -> bool {
+                this->confirmClearRecent();
+                return true;
+            });
+    }
 }
 
 void FileListPage::updateBreadcrumb() {
@@ -1475,9 +2043,17 @@ void FileListPage::refresh() {
         this->refreshRecent();
         return;
     }
+    if (this->mode == Mode::Albums) {
+        this->refreshAlbums();
+        return;
+    }
     // A normal reload shows the folder itself, not the previous search hits.
     this->searching = false;
     this->searchKeyword.clear();
+    // The trail must follow the provider/path too: switching the active drive
+    // from another tab only calls refresh(), which used to leave the old
+    // drive's path label on screen.
+    this->updateBreadcrumb();
     if (this->uploadButton)
         this->uploadButton->setVisibility(
             this->provider && this->provider->supportsUpload()
@@ -1515,31 +2091,60 @@ void FileListPage::refreshRecent() {
     this->page = 0;
     this->total = -1;
 
-    auto* source = (FileListDataSource*)this->dataSource;
+    auto* source = (RecentTimelineDataSource*)this->dataSource;
     if (!source || !this->grid) return;
 
-    // The home screen is just the last played videos, newest first. Audio and
-    // pictures stay in the browser: a TV home is built around covers.
-    std::vector<DriveFile> files;
-    for (const DriveFile& file : RecentStore::instance().files()) {
+    // Videos opened from the browser, tagged with the time they were opened.
+    // Records written by older builds have no timestamp; they keep their
+    // persisted order (newest first) via a negative rank. Albums and books
+    // have their own tabs now, so this wall stays video-only.
+    std::vector<RecentTimelineItem> items;
+    int64_t unknownRank = 0;
+    for (const RecentItem& entry : RecentStore::instance().items()) {
+        const DriveFile& file = entry.file;
         if (isSystemJunk(file.name)) continue;
         if (file.mediaKind() != MediaKind::Video) continue;
-        files.push_back(file);
-        if (files.size() >= kHomeMaxItems) break;
+        RecentTimelineItem item;
+        item.file = file;
+        item.when = entry.openedAt > 0 ? entry.openedAt : --unknownRank;
+        item.key = file.providerId + ":" + file.id;
+        items.push_back(std::move(item));
     }
+
+    std::stable_sort(items.begin(), items.end(),
+                     [](const RecentTimelineItem& a,
+                        const RecentTimelineItem& b) {
+                         return a.when > b.when;
+                     });
+    if (items.size() > kHomeMaxItems) items.resize(kHomeMaxItems);
+
+    // The videos shown here double as the playback queue of a video row.
+    std::vector<DriveFile> videos;
+    videos.reserve(items.size());
+    for (const RecentTimelineItem& item : items) videos.push_back(item.file);
 
     // Rebuilding the grid throws every cell away and re-focuses it, so skip the
     // reload when the tab is re-entered without any new playback.
-    bool unchanged = files.size() == source->files.size();
-    for (size_t i = 0; unchanged && i < files.size(); i++)
-        unchanged = files[i].id == source->files[i].id;
-    if (unchanged && this->grid->getVisibility() == brls::Visibility::VISIBLE) {
-        if (!files.empty()) return;
+    std::string signature;
+    for (const RecentTimelineItem& item : items) {
+        signature += 'v';
+        signature += item.key;
+        signature += ':';
+        signature += std::to_string(item.when);
+        signature += '\n';
     }
+    const bool unchanged = signature == source->signature;
+    source->signature = signature;
+    source->items = std::move(items);
+    source->albums.clear();
+    source->books.clear();
+    source->videos = std::move(videos);
 
-    source->files = std::move(files);
+    if (!signature.empty() && unchanged &&
+        this->grid->getVisibility() == brls::Visibility::VISIBLE)
+        return;
 
-    if (source->files.empty()) {
+    if (source->items.empty()) {
         this->grid->setVisibility(brls::Visibility::GONE);
         if (!this->emptyView) return;
         this->emptyView->setVisibility(brls::Visibility::VISIBLE);
@@ -1554,14 +2159,80 @@ void FileListPage::refreshRecent() {
         return;
     }
 
+    const bool focusWasEmpty = isFocusWithin(
+        brls::Application::getCurrentFocus(), this->emptyView);
     if (this->emptyView)
         this->emptyView->setVisibility(brls::Visibility::GONE);
     this->grid->setVisibility(brls::Visibility::VISIBLE);
     this->grid->reloadData();
-    listLog("ui: home refresh n=" + std::to_string(source->files.size()));
+    if (focusWasEmpty) {
+        auto alive = this->alive;
+        brls::delay(120, [this, alive] {
+            if (!*alive || !this->grid) return;
+            if (brls::View* cell = this->grid->getDefaultFocus())
+                brls::Application::giveFocus(cell);
+        });
+    }
+    listLog("ui: recent refresh n=" + std::to_string(source->items.size()));
+}
+
+void FileListPage::refreshAlbums() {
+    auto* source = (AlbumWallDataSource*)this->dataSource;
+    if (!source || !this->grid) return;
+
+    std::vector<ListeningAlbum> albums = ListeningStore::instance().albums();
+
+    // ListeningStore already keeps albums newest-first; skip the reload when
+    // the tab is re-entered and nothing was played in between.
+    std::string signature;
+    for (const ListeningAlbum& album : albums) {
+        signature += album.key;
+        signature += ':';
+        signature += std::to_string(album.lastPlayedAt);
+        signature += '\n';
+    }
+    const bool unchanged = signature == source->signature;
+    source->signature = signature;
+    source->albums = std::move(albums);
+
+    if (!signature.empty() && unchanged &&
+        this->grid->getVisibility() == brls::Visibility::VISIBLE)
+        return;
+
+    if (source->albums.empty()) {
+        this->grid->setVisibility(brls::Visibility::GONE);
+        if (!this->emptyView) return;
+        this->emptyView->setVisibility(brls::Visibility::VISIBLE);
+        this->emptyView->setContent(CloudEmptyView::Mode::Empty,
+                                    "cloud/albums/empty_title"_i18n,
+                                    "cloud/albums/empty_desc"_i18n);
+        this->emptyView->setAction("", nullptr);
+        if (isFocusWithin(brls::Application::getCurrentFocus(), this->grid)) {
+            if (auto* target = this->emptyView->focusTarget())
+                brls::Application::giveFocus(target);
+        }
+        return;
+    }
+
+    const bool focusWasEmpty = isFocusWithin(
+        brls::Application::getCurrentFocus(), this->emptyView);
+    if (this->emptyView)
+        this->emptyView->setVisibility(brls::Visibility::GONE);
+    this->grid->setVisibility(brls::Visibility::VISIBLE);
+    this->grid->reloadData();
+    if (focusWasEmpty) {
+        auto alive = this->alive;
+        brls::delay(120, [this, alive] {
+            if (!*alive || !this->grid) return;
+            if (brls::View* cell = this->grid->getDefaultFocus())
+                brls::Application::giveFocus(cell);
+        });
+    }
+    listLog("ui: album wall refresh n=" + std::to_string(source->albums.size()));
 }
 
 void FileListPage::applySort() {
+    if (this->mode == Mode::Recent) return;
     auto* source = (FileListDataSource*)this->dataSource;
     if (this->sortMode == SortMode::Time) {
         // RecentStore already keeps its entries newest-first.
@@ -1725,7 +2396,7 @@ void FileListPage::exitSearch() {
 
 
 void FileListPage::loadNextPage() {
-    if (this->mode == Mode::Recent) return;
+    if (this->mode == Mode::Recent || this->mode == Mode::Albums) return;
     if (this->loading) return;
     // A short previous page means the folder ended there. Without this the
     // grid would keep asking for the next page on folders whose provider does
@@ -1902,7 +2573,61 @@ bool FileListPage::goUp() {
     return true;
 }
 
+void FileListPage::openRecentTimelineItem(size_t index) {
+    auto* source = (RecentTimelineDataSource*)this->dataSource;
+    if (!source || index >= source->items.size()) return;
+    const RecentTimelineItem& item = source->items[index];
+
+    const DriveFile& file = item.file;
+    std::shared_ptr<DriveProvider> drive = this->provider;
+    if (!file.providerId.empty()) {
+        drive = DriveManager::instance().find(file.providerId);
+        if (!drive) {
+            brls::Application::notify("cloud/recent/provider_missing"_i18n);
+            return;
+        }
+    }
+    if (!drive) {
+        brls::Application::notify("cloud/recent/provider_missing"_i18n);
+        return;
+    }
+
+    // The timeline's videos are the queue: playback continues down the list.
+    std::vector<DriveFile> playlist;
+    size_t start = 0;
+    for (const DriveFile& candidate : source->videos) {
+        if (!file.providerId.empty() &&
+            candidate.providerId != file.providerId)
+            continue;
+        if (candidate.id == file.id) start = playlist.size();
+        playlist.push_back(candidate);
+    }
+    if (playlist.empty()) {
+        playlist.push_back(file);
+        start = 0;
+    } else {
+        const PlaylistOrder order = orderPlaylist(playlist, playlist[start].id);
+        start = order.index;
+        logPlaylistOrder("file_list", playlist, order.episodes);
+    }
+    brls::Application::pushActivity(new brls::Activity(
+        new PlayerPage(drive, std::move(playlist), start, false)));
+    auto current = DriveManager::instance().current();
+    if (!current || current->id() != drive->id()) {
+        DriveManager::instance().setCurrent(drive->id());
+        refreshProviderBadge();
+    }
+}
+
 void FileListPage::openItem(size_t index) {
+    if (this->mode == Mode::Recent) {
+        this->openRecentTimelineItem(index);
+        return;
+    }
+    if (this->mode == Mode::Albums) {
+        this->openAlbum(index);
+        return;
+    }
     auto* source = (FileListDataSource*)this->dataSource;
     if (index >= source->files.size()) return;
     const DriveFile& file = source->files[index];
@@ -1977,16 +2702,24 @@ void FileListPage::openItem(size_t index) {
         case MediaKind::Audio: {
             std::vector<DriveFile> playlist;
             size_t start = 0;
+            // The folder name labels the album in "recently played"; the list
+            // entries themselves only carry the parent id.
+            const std::string& albumName = this->pathStack.back().second;
             if (this->mode != Mode::Picker) {
                 for (const auto& f : source->files) {
                     if (f.mediaKind() != MediaKind::Audio) continue;
                     if (!sameDrive(f)) continue;
+                    DriveFile entry = f;
+                    if (entry.parentName.empty())
+                        entry.parentName = albumName;
                     if (f.id == file.id) start = playlist.size();
-                    playlist.push_back(f);
+                    playlist.push_back(std::move(entry));
                 }
             }
             if (playlist.empty()) {
                 playlist.push_back(file);
+                if (playlist.back().parentName.empty())
+                    playlist.back().parentName = albumName;
                 start = 0;
             }
             brls::Application::pushActivity(new brls::Activity(
@@ -2014,6 +2747,68 @@ void FileListPage::openItem(size_t index) {
     }
 }
 
+void FileListPage::openAlbum(size_t index) {
+    auto* source = (AlbumWallDataSource*)this->dataSource;
+    if (!source || index >= source->albums.size()) return;
+    const ListeningAlbum album = source->albums[index];
+    if (album.tracks.empty()) {
+        brls::Application::notify("cloud/book/listen_missing"_i18n);
+        return;
+    }
+    std::shared_ptr<DriveProvider> provider;
+    if (album.providerId == "local")
+        provider = std::make_shared<LocalDriveProvider>();
+    else
+        provider = DriveManager::instance().find(album.providerId);
+    if (!provider) {
+        brls::Application::notify("cloud/book/listen_missing"_i18n);
+        return;
+    }
+    const size_t start = std::min(album.index, album.tracks.size() - 1);
+    brls::Application::pushActivity(
+        new brls::Activity(new PlayerPage(provider, album.tracks, start, true)));
+}
+
+void FileListPage::showAlbumActions(size_t index) {
+    auto* source = (AlbumWallDataSource*)this->dataSource;
+    if (!source || index >= source->albums.size()) return;
+    const ListeningAlbum album = source->albums[index];
+
+    std::vector<std::string> options = {
+        "cloud/book/listen_remove"_i18n,
+        "cloud/albums/clear"_i18n,
+    };
+    auto choice = std::make_shared<int>(-1);
+    brls::Dropdown* dropdown = new brls::Dropdown(
+        album.name, options,
+        [choice](int selected) { *choice = selected; }, 0,
+        [this, album, choice](int) {
+            if (*choice == 0) {
+                ListeningStore::instance().remove(album.key);
+                this->refreshAlbums();
+                brls::Application::notify("cloud/book/listen_removed"_i18n);
+            } else if (*choice == 1) {
+                this->confirmClearAlbums();
+            }
+        });
+    brls::Application::pushActivity(new brls::Activity(dropdown));
+}
+
+void FileListPage::confirmClearAlbums() {
+    if (this->mode != Mode::Albums) return;
+    if (ListeningStore::instance().albums().empty()) return;
+
+    auto* dialog = new brls::Dialog("cloud/albums/clear_confirm"_i18n);
+    dialog->addButton("cloud/files/action/cancel"_i18n, [] {});
+    dialog->addButton("cloud/albums/clear"_i18n, [this] {
+        ListeningStore::instance().clear();
+        this->refreshAlbums();
+        brls::Application::notify("cloud/albums/cleared"_i18n);
+    });
+    dialog->setCancelable(true);
+    dialog->open();
+}
+
 void FileListPage::noteCellFocus(size_t index) {
     if (this->grid) this->grid->setDefaultCellFocus(index);
 }
@@ -2021,6 +2816,10 @@ void FileListPage::noteCellFocus(size_t index) {
 void FileListPage::showItemActions(size_t index) {
     if (this->mode == Mode::Recent) {
         this->showRecentActions(index);
+        return;
+    }
+    if (this->mode == Mode::Albums) {
+        this->showAlbumActions(index);
         return;
     }
     if (this->mode != Mode::Browse) return;
@@ -2056,20 +2855,21 @@ void FileListPage::showItemActions(size_t index) {
 }
 
 void FileListPage::showRecentActions(size_t index) {
-    auto* source = (FileListDataSource*)this->dataSource;
-    if (!source || index >= source->files.size()) return;
-    DriveFile file = source->files[index];
+    auto* source = (RecentTimelineDataSource*)this->dataSource;
+    if (!source || index >= source->items.size()) return;
+    const RecentTimelineItem item = source->items[index];
+    const std::string title = item.file.name;
 
     std::vector<std::string> options = {"cloud/recent/remove"_i18n,
                                         "cloud/recent/clear"_i18n};
     auto choice = std::make_shared<int>(-1);
     brls::Dropdown* dropdown = new brls::Dropdown(
-        file.name, options, [choice](int selected) { *choice = selected; }, 0,
+        title, options, [choice](int selected) { *choice = selected; }, 0,
         // Deferred like the browser menu: the dropdown pops itself before the
         // dialog would open.
-        [this, file, choice](int) {
+        [this, item, choice](int) {
             if (*choice == 0) {
-                RecentStore::instance().remove(file);
+                RecentStore::instance().remove(item.file);
                 this->refreshRecent();
                 brls::Application::notify("cloud/recent/removed"_i18n);
             } else if (*choice == 1) {

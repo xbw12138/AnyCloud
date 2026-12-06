@@ -119,6 +119,8 @@ private:
     void cacheAndPlay();
     void onMpvEvent(int event);
     void updateOsd();
+    /// Feeds codec / hardware decoding / dropped frames to the perf HUD.
+    void publishPerfStats();
     /// Reads the album / codec / sample rate / bitrate of the file that just
     /// started and hands them to the audio stage once.
     void loadTrackDetails();
@@ -173,13 +175,6 @@ private:
     void stopLiveSubtitles();
     /// Asks whether to download the speech model, then starts it.
     void ensureAsrModel();
-    /// X -> "实时字幕": on/off plus the accuracy and sync submenus.
-    void showLiveSubtitleMenu();
-    /// X -> "字幕精度": fast / balanced / accurate decoding presets.
-    void showAsrQualityMenu();
-    /// X -> "字幕同步": how far ahead of the picture audio is fed.
-    void showAsrLatencyMenu();
-    void applyAsrQuality(int mode);
 
     /// One audio or subtitle track mpv found inside the played stream. Quark
     /// transcodes keep every audio track and the WebVTT subtitles of the
@@ -334,9 +329,6 @@ private:
 
     /// Video: on-device live captions (Vosk) and the overlay painting them.
     bool liveSubtitles = false;
-    /// 0 = fast, 1 = balanced, 2 = accurate; 0 = low latency, 1 = standard.
-    int asrQuality = 1;
-    int asrLatency = 1;
     LiveCaptionView* captionView = nullptr;
     /// Token used to expire a finished caption line after a moment of silence.
     int captionToken = 0;

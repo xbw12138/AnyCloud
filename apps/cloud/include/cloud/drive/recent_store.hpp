@@ -4,12 +4,20 @@
 
 #pragma once
 
+#include <cstdint>
 #include <mutex>
 #include <vector>
 
 #include "cloud/drive/drive_provider.hpp"
 
 namespace cloud {
+
+/// One recently opened media file plus the time it was opened, so the Recent
+/// tab can interleave videos and albums on a single timeline.
+struct RecentItem {
+    DriveFile file;
+    int64_t openedAt = 0;
+};
 
 /// Stores the media files opened from the browser (newest first).
 /// There is no server-side "recent" API, so the list lives in
@@ -20,6 +28,9 @@ public:
 
     /// Recently opened files, newest first.
     std::vector<DriveFile> files() const;
+
+    /// Recently opened files with their open timestamps, newest first.
+    std::vector<RecentItem> items() const;
 
     /// Adds (or moves) `file` to the front of the list.
     void add(const DriveFile& file);
@@ -40,7 +51,7 @@ private:
     void save() const;
 
     mutable std::mutex mutex;
-    std::vector<DriveFile> entries;
+    std::vector<RecentItem> entries;
 };
 
 }  // namespace cloud

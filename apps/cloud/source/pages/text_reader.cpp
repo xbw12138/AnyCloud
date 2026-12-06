@@ -13,6 +13,8 @@
 
 #include "cpr/async.h"
 
+#include "cloud/util/book_library.hpp"
+
 using namespace brls::literals;
 
 namespace cloud {
@@ -384,7 +386,11 @@ TextReaderPage::TextReaderPage(std::string path) : path(std::move(path)) {
     });
 }
 
-TextReaderPage::~TextReaderPage() { *this->alive = false; }
+TextReaderPage::~TextReaderPage() {
+    *this->alive = false;
+    BookLibrary::instance().flush();
+}
+
 
 void TextReaderPage::applyBook(BookContent content) {
     this->book = std::move(content);
@@ -401,8 +407,26 @@ void TextReaderPage::applyBook(BookContent content) {
         return;
     }
     this->titleLabel->setText(this->book.title);
-    this->chapterIndex = 0;
-    this->pageIndex = 0;
+
+    // Resume where the shelf says this book was left. A finished book opens
+    // from the first page again, like Apple Books / Kindle do.
+    int resumeChapter = 0;
+    int resumePage = 0;
+    BookEntry entry;
+    if (BookLibrary::instance().find(this->path, &entry) &&
+        entry.progress < 0.995) {
+        resumeChapter = entry.chapter;
+        resumePage = entry.page;
+        readerLog("reader: resume chapter=" + std::to_string(resumeChapter) +
+                  " page=" + std::to_string(resumePage) + " progress=" +
+                  std::to_string(entry.progress));
+    }
+    if (resumeChapter < 0) resumeChapter = 0;
+    if (resumeChapter >= (int)this->book.chapters.size()) resumeChapter = 0;
+    if (resumePage < 0) resumePage = 0;
+
+    this->chapterIndex = (size_t)resumeChapter;
+    this->pageIndex = resumePage;
     this->pages.clear();
     if (this->layoutReady)
         this->rebuildPages();
@@ -633,6 +657,21 @@ void TextReaderPage::showPage() {
         this->showImage(page.image);
     }
     this->updateStatus();
+    this->saveProgress();
+}
+
+void TextReaderPage::saveProgress() {
+    if (!this->book.ok || this->book.chapters.empty() || this->pages.empty())
+        return;
+    const double within =
+        (double)(this->pageIndex + 1) / (double)this->pages.size();
+    double progress =
+        ((double)this->chapterIndex + within) / (double)this->book.chapters.size();
+    if (progress > 1) progress = 1;
+    if (progress < 0) progress = 0;
+    BookLibrary::instance().updateProgress(
+        this->path, progress, (int)this->chapterIndex, this->pageIndex,
+        (int)this->pages.size());
 }
 
 void TextReaderPage::updateStatus() {

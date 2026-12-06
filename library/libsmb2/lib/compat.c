@@ -618,6 +618,42 @@ ssize_t writev(t_socket fd, const struct iovec* vector, int count)
 #endif
 
 #ifdef NEED_READV
+#if defined(__SWITCH__)
+/*
+ * libnx sockets take scatter/gather targets directly, so read straight into
+ * the caller's vectors. The generic implementation below mallocs the whole
+ * request first (about 256 KiB for one video read); once the 4K decoder has
+ * taken most of the applet heap that allocation starts failing, and since it
+ * never sets errno the failure is reported as a bogus "errno:14" and the
+ * stream is cut. Reading in place removes both the allocation and that
+ * misleading path.
+ */
+ssize_t readv(t_socket fd, const struct iovec* vector, int count)
+{
+        ssize_t total = 0;
+        int i;
+
+        for (i = 0; i < count; i++) {
+                size_t want = vector[i].iov_len;
+                ssize_t got;
+
+                if (want == 0)
+                        continue;
+                got = recv((int)fd, vector[i].iov_base, want, 0);
+                if (got < 0) {
+                        /* Keep whatever was copied; libsmb2 tracks the rest
+                         * of the message and polls again on EAGAIN. */
+                        if (total > 0)
+                                break;
+                        return -1;
+                }
+                total += got;
+                if ((size_t)got < want)
+                        break;
+        }
+        return total;
+}
+#else
 ssize_t readv(t_socket fd, const struct iovec* vector, int count)
 {
         /* Find the total number of bytes to be read.  */
@@ -662,6 +698,7 @@ ssize_t readv(t_socket fd, const struct iovec* vector, int count)
         free(buffer);
         return bytes_read;
 }
+#endif /* __SWITCH__ */
 #endif
 
 #ifdef NEED_POLL

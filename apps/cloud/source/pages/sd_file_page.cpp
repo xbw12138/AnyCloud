@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "cloud/drive/local_provider.hpp"
+#include "cloud/pages/comic_reader.hpp"
 #include "cloud/pages/image_viewer.hpp"
 #include "cloud/pages/local_dir_page.hpp"
 #include "cloud/pages/pdf_viewer.hpp"
@@ -840,6 +841,11 @@ void SdFilePage::openFile(const std::string& path, const std::string& name) {
     }
 
     const std::string extension = lowerExtension(name);
+    if (extension == "cbz" || extension == "cbr" || extension == "cb7") {
+        brls::Application::pushActivity(
+            new brls::Activity(new ComicReaderPage(path)));
+        return;
+    }
     // Archives keep the action sheet: extracting is a choice, not a preview.
     if (extension == "zip") {
         this->showActions(path, name, false);
@@ -868,13 +874,21 @@ void SdFilePage::playLocal(const DriveFile& file, MediaKind kind) {
     // itself, mirroring the cloud file list.
     std::vector<DriveFile> playlist;
     size_t start = 0;
+    // The folder name labels the album in the shelf's "recently played".
+    std::string folderName = this->currentDirectory;
+    const size_t slash = folderName.find_last_of("/\\");
+    if (slash != std::string::npos) folderName = folderName.substr(slash + 1);
     for (const DriveFile& entry : this->currentFiles) {
         if (entry.mediaKind() != kind) continue;
+        DriveFile copy = entry;
+        if (copy.parentName.empty()) copy.parentName = folderName;
         if (entry.id == file.id) start = playlist.size();
-        playlist.push_back(entry);
+        playlist.push_back(std::move(copy));
     }
     if (playlist.empty()) {
         playlist.push_back(file);
+        if (playlist.back().parentName.empty())
+            playlist.back().parentName = folderName;
         start = 0;
     } else if (kind == MediaKind::Video) {
         // Episode order, not the listing order: "S01E10" must not land before

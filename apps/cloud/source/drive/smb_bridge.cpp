@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -22,14 +23,28 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#ifdef __SWITCH__
+#include <malloc.h>
+#endif
+
 namespace cloud {
 
 namespace {
+
+#ifdef __SWITCH__
+// libnx fills these in while loading the NRO; their difference is the real
+// heap ceiling, which is more useful than mallinfo's arena while diagnosing
+// an out-of-memory read failure.
+extern "C" char* fake_heap_start;
+extern "C" char* fake_heap_end;
+#endif
 
 constexpr int kFirstPort = 19080;
 constexpr int kPortTries = 12;
 constexpr size_t kChunkSize = 256 * 1024;
 constexpr size_t kMaxHeaderBytes = 16 * 1024;
+/// Bounded SMB session rebuilds before a stalled stream is given up.
+constexpr int kMaxReadRetries = 3;
 /// One worker can sit in a long video stream, and a parallel download opens
 /// one per range, so keep a full set plus the viewers' spare.
 constexpr size_t kWorkerCount = 6;
@@ -44,22 +59,6 @@ constexpr int kClientTimeoutSeconds = 15;
 /// object then terminates the process while still joinable. Long lived bridge
 /// threads are therefore created here instead, and simply live until exit.
 bool spawnThread(void* (*entry)(void*), void* arg);
-
-/// True when nothing listens on `port` on loopback. Binding only succeeds on a
-/// free port, which is how start() notices that the listener disappeared.
-bool portIsFree(int port) {
-    int fd = (int)::socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return false;
-    struct sockaddr_in address;
-    memset(&address, 0, sizeof(address));
-    address.sin_family = AF_INET;
-    address.sin_port = htons((uint16_t)port);
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    const bool free =
-        ::bind(fd, (struct sockaddr*)&address, sizeof(address)) == 0;
-    ::close(fd);
-    return free;
-}
 
 /// Temporary on-device diagnostics, same file family as the QR view's log.
 ///
@@ -78,6 +77,28 @@ void logDebug(const std::string& line) {
     std::string text = line + "\n";
     ::write(fd, text.data(), text.size());
     ::close(fd);
+}
+
+/// Temporary on-device diagnostics for the 4K playback crash.
+void logHeap(const char* tag) {
+#ifdef __SWITCH__
+    const struct mallinfo info = mallinfo();
+    const char* begin = fake_heap_start;
+    const char* end = fake_heap_end;
+    const unsigned long long total =
+        begin && end && end > begin ? (unsigned long long)(end - begin) : 0;
+    char line[200];
+    snprintf(line, sizeof(line),
+             "bridge: heap %s used=%lluMB arena=%lluMB free=%lluMB "
+             "total=%lluMB",
+             tag, (unsigned long long)(info.uordblks / (1024ULL * 1024ULL)),
+             (unsigned long long)(info.arena / (1024ULL * 1024ULL)),
+             (unsigned long long)(info.fordblks / (1024ULL * 1024ULL)),
+             total / (1024ULL * 1024ULL));
+    logDebug(line);
+#else
+    (void)tag;
+#endif
 }
 
 bool spawnThread(void* (*entry)(void*), void* arg) {
@@ -112,11 +133,24 @@ std::string trim(const std::string& text) {
 
 bool sendAll(int fd, const void* data, size_t length) {
     const char* cursor = static_cast<const char*>(data);
+    // The listener is non-blocking so stop() can wake it. Some stacks hand that
+    // flag down to accepted sockets, and a send() that fills the socket buffer
+    // then fails with EAGAIN instead of blocking. Bailing out there truncated
+    // every response at the send buffer size (mpv reported "Stream ends
+    // prematurely at 138667"), so retry while the client is just back-pressured.
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     while (length > 0) {
         int sent = (int)::send(fd, cursor, length, 0);
-        if (sent <= 0) return false;
-        cursor += sent;
-        length -= (size_t)sent;
+        if (sent > 0) {
+            cursor += sent;
+            length -= (size_t)sent;
+            deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            continue;
+        }
+        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+            return false;
+        if (std::chrono::steady_clock::now() > deadline) return false;
+        ::usleep(1000);
     }
     return true;
 }
@@ -254,7 +288,8 @@ bool parseRange(const std::string& header, uint64_t size, uint64_t& start,
     return start <= end;
 }
 
-void streamFile(int fd, SmbSession& session, smb2fh* file, uint64_t start,
+void streamFile(int fd, SmbSession& session, const SmbConfig& config,
+                const std::string& sharePath, smb2fh*& file, uint64_t start,
                 uint64_t end) {
     std::vector<char> buffer(kChunkSize);
     uint64_t offset = start;
@@ -263,13 +298,16 @@ void streamFile(int fd, SmbSession& session, smb2fh* file, uint64_t start,
     int64_t readUs = 0;
     int64_t slowestUs = 0;
     size_t smallest = 0;
+    int retries = 0;
     const auto began = std::chrono::steady_clock::now();
     logDebug("bridge: stream start " +
              std::to_string((end - start + 1) / (1024 * 1024)) + "MB chunk=" +
              std::to_string(kChunkSize / 1024) + "KB maxRead=" +
              std::to_string(session.maxReadSize() / 1024) + "KB");
+    logHeap("start");
     uint64_t nextReport = 16ull * 1024 * 1024;
     while (offset <= end) {
+        if (SmbBridge::instance().stopping()) return;
         size_t want = (size_t)std::min<uint64_t>(kChunkSize, end - offset + 1);
         const auto before = std::chrono::steady_clock::now();
         std::string error;
@@ -279,9 +317,28 @@ void streamFile(int fd, SmbSession& session, smb2fh* file, uint64_t start,
                                     .count();
         if (count <= 0) {
             logDebug("bridge: read failed at " + std::to_string(offset) + ": " +
-                     error);
-            return;
+                     error + " errno=" + std::to_string(errno));
+            logHeap("failed");
+            // The 4K decoder can push an individual SMB read into a transient
+            // failure. Rebuilding the session and resuming at the same offset
+            // keeps the HTTP stream alive; without this the client saw a
+            // truncated file and mpv's reconnect path crashed libavcodec.
+            if (retries >= kMaxReadRetries) return;
+            ++retries;
+            logDebug("bridge: reconnecting, retry " + std::to_string(retries));
+            session.closeFile(file);
+            file = nullptr;
+            uint64_t retrySize = 0;
+            std::string retryError;
+            if (!session.connect(retryError) ||
+                (file = session.openRead(sharePath, retrySize, retryError)) ==
+                    nullptr) {
+                logDebug("bridge: reconnect failed: " + retryError);
+                return;
+            }
+            continue;
         }
+        retries = 0;
         ++reads;
         bytes += (uint64_t)count;
         readUs += elapsed;
@@ -426,7 +483,7 @@ void serveClient(int fd) {
 
     bool sent = sendText(fd, headers);
     if (sent && request.method == "GET" && length > 0)
-        streamFile(fd, session, file, start, end);
+        streamFile(fd, session, config, sharePath, file, start, end);
     session.closeFile(file);
 }
 
@@ -455,6 +512,32 @@ void SmbBridge::removeConfig(const std::string& connectionId) {
     this->credentials.erase(connectionId);
 }
 
+void SmbBridge::trackClient(int fd) {
+    std::lock_guard<std::mutex> guard(this->clientsMutex);
+    this->clients.push_back(fd);
+}
+
+void SmbBridge::untrackClient(int fd) {
+    std::lock_guard<std::mutex> guard(this->clientsMutex);
+    this->clients.erase(
+        std::remove(this->clients.begin(), this->clients.end(), fd),
+        this->clients.end());
+}
+
+void SmbBridge::stop() {
+    this->stopFlag.store(true);
+    std::vector<int> open;
+    {
+        std::lock_guard<std::mutex> guard(this->clientsMutex);
+        open.swap(this->clients);
+    }
+    // shutdown() rather than close(): the owner thread is likely blocked in
+    // recv()/send() on that descriptor and must wake up and finish itself.
+    for (int fd : open) ::shutdown(fd, SHUT_RDWR);
+    this->queueReady.notify_all();
+    this->ready.notify_all();
+}
+
 std::string SmbBridge::urlFor(const std::string& connectionId,
                               const std::string& path) {
     if (connectionId.empty()) return std::string();
@@ -465,6 +548,7 @@ std::string SmbBridge::urlFor(const std::string& connectionId,
 }
 
 std::string SmbBridge::start() {
+    if (this->stopFlag.load()) return std::string();
     std::unique_lock<std::mutex> lock(this->mutex);
     if (this->starting) {
         if (!this->finished) {
@@ -474,14 +558,10 @@ std::string SmbBridge::start() {
         }
         // The listener can be torn down while the app keeps running (the
         // players and libsmb2 open many sockets, and a stray close releases
-        // our descriptor). The cached url then answers "connection refused"
-        // forever, so re-check that the port is actually still bound.
-        const int port = this->listenPort;
-        lock.unlock();
-        const bool alive = port > 0 && !portIsFree(port);
-        lock.lock();
-        if (alive) return this->base;
-        logDebug("bridge: listener on " + std::to_string(port) +
+        // our descriptor). Ask the listener thread itself: probing the port
+        // with bind() reported a live listener as free on this stack.
+        if (this->listenerAlive.load()) return this->base;
+        logDebug("bridge: listener on " + std::to_string(this->listenPort) +
                  " is gone, restarting");
         this->starting = false;
         this->finished = false;
@@ -527,12 +607,16 @@ void* SmbBridge::workEntry(void* arg) {
 }
 
 void SmbBridge::work() {
-    while (true) {
+    while (!this->stopFlag.load()) {
         int client = -1;
         {
             std::unique_lock<std::mutex> lock(this->queueMutex);
-            this->queueReady.wait(lock,
-                                  [this] { return !this->pending.empty(); });
+            this->queueReady.wait_for(
+                lock, std::chrono::milliseconds(200), [this] {
+                    return this->stopFlag.load() || !this->pending.empty();
+                });
+            if (this->stopFlag.load()) break;
+            if (this->pending.empty()) continue;
             client = this->pending.front();
             this->pending.erase(this->pending.begin());
         }
@@ -541,6 +625,7 @@ void SmbBridge::work() {
         } catch (...) {
             // A broken share must not take a worker down.
         }
+        this->untrackClient(client);
         ::close(client);
     }
 }
@@ -576,6 +661,7 @@ void SmbBridge::run() {
                          : std::string();
         this->listenPort = listener >= 0 ? port : 0;
         this->finished = true;
+        this->listenerAlive.store(listener >= 0);
     }
     logDebug(std::string("bridge: listen ") +
              (listener >= 0 ? "ok " + this->base : std::string("failed")));
@@ -586,13 +672,30 @@ void SmbBridge::run() {
     for (size_t i = 0; i < kWorkerCount; i++)
         spawnThread(&SmbBridge::workEntry, this);
 
-    // Runs until the process exits; the app owns this thread's lifetime.
-    while (true) {
+    // Poll accept() instead of blocking forever so stop() only has to set the
+    // flag; the listener thread then closes its own descriptor.
+    const int flags = ::fcntl(listener, F_GETFL, 0);
+    if (flags >= 0) ::fcntl(listener, F_SETFL, flags | O_NONBLOCK);
+
+    while (!this->stopFlag.load()) {
         int client = (int)::accept(listener, nullptr, nullptr);
         if (client < 0) {
+            // EAGAIN just means nobody is waiting yet. Any other error means
+            // this descriptor is unusable (closed underneath us), so let the
+            // thread exit; the next start() spawns a fresh listener.
+            if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                logDebug("bridge: accept failed errno=" + std::to_string(errno));
+                break;
+            }
             ::usleep(10 * 1000);
             continue;
         }
+        // Drop the non-blocking flag the listener handed down: the response is
+        // written from a worker thread that must block until the client drains
+        // the socket instead of failing the whole stream on EAGAIN.
+        const int clientFlags = ::fcntl(client, F_GETFL, 0);
+        if (clientFlags >= 0)
+            ::fcntl(client, F_SETFL, clientFlags & ~O_NONBLOCK);
 #ifdef SO_NOSIGPIPE
         int noSignal = 1;
         ::setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSignal,
@@ -602,6 +705,7 @@ void SmbBridge::run() {
         timeout.tv_sec = kClientTimeoutSeconds;
         timeout.tv_usec = 0;
         ::setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+        this->trackClient(client);
 
         bool queued = false;
         {
@@ -613,11 +717,15 @@ void SmbBridge::run() {
         }
         if (!queued) {
             replyError(client, 503, "too many streams");
+            this->untrackClient(client);
             ::close(client);
             continue;
         }
         this->queueReady.notify_one();
     }
+    this->listenerAlive.store(false);
+    ::close(listener);
+    logDebug("bridge: listener stopped");
 }
 
 }  // namespace cloud

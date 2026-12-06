@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "cloud/ui/now_playing_overlay.hpp"
+#include "cloud/util/book_library.hpp"
 #include "nxkit/paths.hpp"
 
 #include <mupdf/fitz.h>
@@ -453,6 +454,10 @@ void PdfViewerPage::goToPage(int page) {
         return;
     this->pageIndex = page;
     saveLastPage(this->path, page + 1);
+    if (this->pageCount > 0)
+        BookLibrary::instance().updateProgress(
+            this->path, (page + 1.0) / this->pageCount, -1, page,
+            this->pageCount);
     this->canvas->setZoom(this->zoom);
     this->requestRender();
 }
@@ -551,6 +556,14 @@ void PdfViewerPage::workerLoop() {
                     this->pageIndex = this->pageCount - 1;
                 this->updateStatus();
                 this->requestRender();
+                // Feed the shelf: PDFs also show their progress and are
+                // reachable from "continue reading".
+                BookLibrary::instance().updateProgress(
+                    this->path,
+                    this->pageCount > 0
+                        ? (this->pageIndex + 1.0) / this->pageCount
+                        : 0.0,
+                    -1, this->pageIndex, this->pageCount);
             });
         }
 

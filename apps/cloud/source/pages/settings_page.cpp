@@ -30,6 +30,7 @@
 #include "cloud/pages/screenshot_page.hpp"
 #include "cloud/pages/tv_page.hpp"
 #include "cloud/ui/now_playing_overlay.hpp"
+#include "cloud/ui/perf_overlay.hpp"
 #include "cloud/ui/popup.hpp"
 #include "cloud/ui/qr_view.hpp"
 #include "cloud/update_check.hpp"
@@ -1213,6 +1214,14 @@ brls::View* SettingsPage::createContentView() {
         config.getBool("ui.auto_time_sync", true), [](bool value) {
             writeBool("ui.auto_time_sync", value);
         }));
+    general->addView(divider());
+    general->addView(new ToggleRow(
+        "cloud/settings/perf_overlay"_i18n,
+        "cloud/settings/perf_overlay_detail"_i18n,
+        perfOverlayEnabled(), [](bool value) {
+            setPerfOverlayEnabled(value);
+            writeBool("ui.perf_overlay", value);
+        }));
 #ifdef BUILTIN_NSP
     general->addView(divider());
     general->addView(new ActionRow("cloud/profile/desktop"_i18n, "", [] {
@@ -1349,6 +1358,7 @@ brls::View* SettingsPage::createContentView() {
 
     // Background music keeps playing here: show the "now playing" pill.
     attachNowPlayingOverlay(root);
+    attachPerfOverlay(root);
 
     return root;
 }

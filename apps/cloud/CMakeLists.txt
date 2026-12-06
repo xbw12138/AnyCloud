@@ -129,6 +129,7 @@ set(CLOUD_PDF_SOURCES "")
 set(MUPDF_LIB "")
 set(MUPDF_THIRD_LIB "")
 set(MUPDF_INCLUDE_DIR "")
+option(CLOUD_SLIM_MUPDF "Drop the built-in Source Han Serif CJK font" ON)
 if(PLATFORM_SWITCH)
     if(EXISTS ${DEVKITPRO}/portlibs/switch/lib/libmupdf.a AND
        EXISTS ${DEVKITPRO}/portlibs/switch/lib/libmupdf-third.a AND
@@ -161,6 +162,44 @@ if(MUPDF_LIB AND MUPDF_THIRD_LIB AND MUPDF_INCLUDE_DIR)
     # allocate through MuPDF's fz_* hooks. Listing the portlibs HarfBuzz first
     # keeps libass (mpv's subtitle renderer) on the normal one; otherwise
     # ass_renderer_init crashes in fz_calloc_no_throw with a null context.
+    # Most CJK PDFs embed their fonts; MuPDF only needs its built-in CJK
+    # fallback for the remaining ones. The bundled Source Han Serif TTC is
+    # 24.8 MB, so rebuild noto.c with DroidSansFallbackFull as the fallback
+    # and drop the serif collection from the linked image. The non-CJK Noto
+    # fallbacks add another 6.4 MB and are only used for fonts that a PDF
+    # neither embeds nor names as a Base 14 face, so drop those as well.
+    if(PLATFORM_SWITCH AND CLOUD_SLIM_MUPDF AND MUPDF_LIB)
+        set(MUPDF_SLIM_DIR ${CMAKE_BINARY_DIR}/mupdf-slim)
+        set(MUPDF_SLIM_LIB ${MUPDF_SLIM_DIR}/libmupdf.a)
+        file(MAKE_DIRECTORY ${MUPDF_SLIM_DIR})
+        execute_process(COMMAND ${CMAKE_COMMAND} -E copy
+                        ${MUPDF_LIB} ${MUPDF_SLIM_LIB}
+                        RESULT_VARIABLE MUPDF_COPY_RESULT)
+        execute_process(
+            COMMAND ${CMAKE_C_COMPILER} -c
+                    ${CMAKE_SOURCE_DIR}/external/mupdf/noto.c
+                    -o ${MUPDF_SLIM_DIR}/noto.o
+                    -DTOFU_CJK_LANG -DTOFU_NOTO -D__SWITCH__
+                    -I${MUPDF_INCLUDE_DIR}
+                    -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft
+                    -fPIC -O2 -ffunction-sections -fdata-sections
+            RESULT_VARIABLE MUPDF_NOTO_RESULT)
+        if(MUPDF_COPY_RESULT EQUAL 0 AND MUPDF_NOTO_RESULT EQUAL 0)
+            execute_process(COMMAND ${CMAKE_AR} r
+                            ${MUPDF_SLIM_LIB} ${MUPDF_SLIM_DIR}/noto.o
+                            RESULT_VARIABLE MUPDF_AR_RESULT)
+            execute_process(COMMAND ${CMAKE_RANLIB} ${MUPDF_SLIM_LIB})
+            if(MUPDF_AR_RESULT EQUAL 0)
+                set(MUPDF_LIB ${MUPDF_SLIM_LIB})
+                message(STATUS "MuPDF: slim fonts (DroidSansFallbackFull only)")
+            else()
+                message(WARNING "MuPDF: slim archive update failed")
+            endif()
+        else()
+            message(WARNING "MuPDF: slim build failed, keeping full fonts")
+        endif()
+    endif()
+
     list(APPEND CLOUD_LIBS ${MUPDF_LIB} ${MUPDF_DEPS} ${MUPDF_THIRD_LIB})
     set(CLOUD_PDF_SOURCES source/pages/pdf_viewer.cpp)
     set(CLOUD_HAS_MUPDF ON)
@@ -201,6 +240,7 @@ nxkit_add_app(cloud
         source/drive/download_manager.cpp
         source/drive/drive_manager.cpp
         source/drive/drive_provider.cpp
+        source/drive/listening_store.cpp
         source/drive/music_session.cpp
         source/drive/quark_drive.cpp
         source/drive/recent_store.cpp
@@ -228,10 +268,14 @@ nxkit_add_app(cloud
         source/pages/player_page.cpp
         source/pages/image_viewer.cpp
         source/pages/text_reader.cpp
+        source/pages/bookshelf_page.cpp
+        source/pages/recent_page.cpp
+        source/pages/comic_reader.cpp
         source/ui/cloud_empty_view.cpp
         source/ui/boot_splash.cpp
         source/ui/status_bar.cpp
         source/ui/now_playing_overlay.cpp
+        source/ui/perf_overlay.cpp
         source/ui/popup.cpp
         source/ui/qr_view.cpp
         source/ui/loading_spinner.cpp
@@ -239,7 +283,10 @@ nxkit_add_app(cloud
         source/util/announcement.cpp
         source/util/analytics.cpp
         source/util/archive_extract.cpp
+        source/util/book_library.cpp
         source/util/book_text.cpp
+        source/util/comic_book.cpp
+        source/util/zip_reader.cpp
         source/util/config_backup.cpp
         source/util/crypto.cpp
         source/util/error_log.cpp
@@ -255,12 +302,20 @@ nxkit_add_app(cloud
         source/util/text_encoding.cpp
         source/util/time_sync.cpp
         source/util/trace_log.cpp
+        source/util/video_meta.cpp
         source/util/gbk_table.cpp
         source/util/zip_extract.cpp
         ${CLOUD_PDF_SOURCES}
         LIBS
         ${CLOUD_LIBS}
         )
+
+if(PLATFORM_SWITCH)
+    # The libnx DNS resolver is not safe for concurrent lookups; route every
+    # reference through the serialising wrappers defined in source/main.cpp.
+    target_link_options(cloud PRIVATE
+        "-Wl,--wrap=getaddrinfo" "-Wl,--wrap=gethostbyname")
+endif()
 
 if(CLOUD_HAS_WEBP)
     target_include_directories(cloud PRIVATE ${WEBP_INCLUDE_DIR})
@@ -296,5 +351,4 @@ if(PLATFORM_SWITCH AND BUILTIN_NSP)
     # Build (and embed) the forwarder NSP before packaging the NRO romfs.
     add_dependencies(cloud.nro nsp_forwarder.nsp)
 endif()
-
 

@@ -34,6 +34,16 @@ bool entryLess(const DriveFile& left, const DriveFile& right) {
     return lowerCase(left.name) < lowerCase(right.name);
 }
 
+/// Last component of a share path ("/Movies/星际穿越" -> "星际穿越"). Used as
+/// the poster lookup fallback when file names are generic ("47.mp4").
+std::string folderLabel(const std::string& dir) {
+    std::string path = dir;
+    while (path.size() > 1 && path.back() == '/') path.pop_back();
+    if (path.empty() || path == "/") return std::string();
+    const size_t slash = path.find_last_of('/');
+    return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
 /// Session config attached to one concrete share. Browse mode (empty share)
 /// resolves the share from the path, so every operation gets its own copy.
 SmbConfig shareConfig(const SmbConfig& base, const std::string& share) {
@@ -234,6 +244,7 @@ void SmbDrive::listFiles(
             file.size = entry.size;
             file.updatedAt = entry.mtime * 1000;
             file.parentId = dir;
+            if (!entry.isDir) file.parentName = folderLabel(dir);
             files.push_back(std::move(file));
         }
         std::sort(files.begin(), files.end(), entryLess);

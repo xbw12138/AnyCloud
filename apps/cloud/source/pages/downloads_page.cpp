@@ -19,6 +19,7 @@
 #include <borealis/views/image.hpp>
 
 #include "cloud/drive/local_provider.hpp"
+#include "cloud/pages/comic_reader.hpp"
 #include "cloud/pages/player_page.hpp"
 #include "cloud/pages/text_reader.hpp"
 #include "cloud/ui/popup.hpp"
@@ -1208,6 +1209,11 @@ void DownloadPage::runRowAction(uint64_t id) {
 
         std::string extension = lowerExtension(task->name);
         if (extension.empty()) extension = lowerExtension(task->path);
+        if (extension == "cbz" || extension == "cbr" || extension == "cb7") {
+            brls::Application::pushActivity(
+                new brls::Activity(new ComicReaderPage(task->path)));
+            return;
+        }
         if (extension == "epub" || extension == "txt" ||
             extension == "md" || extension == "markdown") {
             brls::Application::pushActivity(
@@ -1236,16 +1242,23 @@ void DownloadPage::playLocal(const DownloadTask& task, bool audio) {
     // entries in this folder become the playlist.
     std::vector<DriveFile> playlist;
     size_t start = 0;
+    // The folder name labels the album in the shelf's "recently played".
+    std::string folderName = directory;
+    const size_t slash = folderName.find_last_of("/\\");
+    if (slash != std::string::npos) folderName = folderName.substr(slash + 1);
     for (const auto& other : this->latest) {
         if (other.state != DownloadState::Done || other.path.empty()) continue;
         if (directoryOf(other.path) != directory) continue;
         DriveFile file = localFileFor(other);
         if (file.mediaKind() != wanted) continue;
+        if (file.parentName.empty()) file.parentName = folderName;
         if (other.id == task.id) start = playlist.size();
         playlist.push_back(std::move(file));
     }
     if (playlist.empty()) {
         playlist.push_back(localFileFor(task));
+        if (playlist.back().parentName.empty())
+            playlist.back().parentName = folderName;
         start = 0;
     } else if (!audio) {
         // Same episode ordering as the file list, so downloaded series play in

@@ -11,9 +11,39 @@
 
 #ifdef __SWITCH__
 #include <switch.h>
+
+#include <netdb.h>
+
+// libnx's DNS resolver keeps one request/cancel state per library build, not
+// per thread. The app resolves two names at the same time when a share starts:
+// libsmb2 looks up the SMB host while mpv looks up the local bridge. That race
+// corrupts the resolver's internal buffers and the next free() inside
+// getaddrinfo faults (seen in the crash reports while opening SMB videos).
+// Serialise every lookup through the linker's --wrap hooks instead.
+namespace {
+std::recursive_mutex gResolverMutex;
+}
+
+extern "C" int __real_getaddrinfo(const char* node, const char* service,
+                                  const struct addrinfo* hints,
+                                  struct addrinfo** res);
+extern "C" struct hostent* __real_gethostbyname(const char* name);
+
+extern "C" int __wrap_getaddrinfo(const char* node, const char* service,
+                                  const struct addrinfo* hints,
+                                  struct addrinfo** res) {
+    std::lock_guard<std::recursive_mutex> lock(gResolverMutex);
+    return __real_getaddrinfo(node, service, hints, res);
+}
+
+extern "C" struct hostent* __wrap_gethostbyname(const char* name) {
+    std::lock_guard<std::recursive_mutex> lock(gResolverMutex);
+    return __real_gethostbyname(name);
+}
 #endif
 
 #include "cloud/drive/drive_manager.hpp"
+#include "cloud/drive/smb_bridge.hpp"
 #include "cloud/main_activity.hpp"
 #include "cloud/pages/login_page.hpp"
 #include "cloud/util/error_log.hpp"
@@ -131,8 +161,10 @@ int main(int argc, char** argv) {
                 : "auto";
         nxkit::MPVCore::LOW_QUALITY =
             settings.getBool("player.low_quality", false);
-        // Small demuxer cache so large streams do not stutter.
-        nxkit::MPVCore::INMEMORY_CACHE = 20;
+        // Small demuxer cache so large streams do not stutter. The bridge
+        // serves from the LAN, so 10 MiB forward is plenty; the 4K copy-back
+        // decoder needs the heap more than the cache does.
+        nxkit::MPVCore::INMEMORY_CACHE = 10;
 #endif
         cloud::ErrorLog::instance().beginSession(NXKIT_APP_VERSION);
         cloud::DriveManager::instance().init();
@@ -141,6 +173,7 @@ int main(int argc, char** argv) {
             // accept()/recv() blocked makes libnx's socketExit hang and the
             // console stops at a black screen after quitting.
             brls::Application::getExitEvent()->subscribe([] {
+                cloud::SmbBridge::instance().stop();
                 cloud::SdShare::instance().stop();
             });
         }

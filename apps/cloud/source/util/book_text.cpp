@@ -4,8 +4,6 @@
 
 #include "cloud/util/book_text.hpp"
 
-#include <zlib.h>
-
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -15,6 +13,7 @@
 #include <vector>
 
 #include "cloud/util/text_encoding.hpp"
+#include "cloud/util/zip_reader.hpp"
 
 namespace cloud {
 
@@ -26,25 +25,6 @@ namespace {
 /// Declared here because htmlToText (below) needs them; defined further down.
 std::string attribute(const std::string& tag, const std::string& name);
 std::string resolvePath(const std::string& baseDir, const std::string& href);
-
-constexpr uint32_t kEocdSig = 0x06054b50;
-constexpr uint32_t kZip64LocatorSig = 0x07064b50;
-constexpr uint32_t kZip64EocdSig = 0x06064b50;
-constexpr uint32_t kCentralSig = 0x02014b50;
-constexpr uint32_t kLocalSig = 0x04034b50;
-
-uint16_t rd16(const unsigned char* p) {
-    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
-}
-
-uint32_t rd32(const unsigned char* p) {
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
-           ((uint32_t)p[3] << 24);
-}
-
-uint64_t rd64(const unsigned char* p) {
-    return (uint64_t)rd32(p) | ((uint64_t)rd32(p + 4) << 32);
-}
 
 bool readAt(FILE* file, uint64_t offset, void* out, size_t size) {
     if (fseeko(file, (off_t)offset, SEEK_SET) != 0) return false;
@@ -407,206 +387,6 @@ std::string extractTitle(const std::string& html) {
     return std::string();
 }
 
-/// Reads a member of a zip archive without unpacking anything to disk.
-class ZipArchive {
-public:
-    ~ZipArchive() {
-        if (this->file) fclose(this->file);
-    }
-
-    bool open(const std::string& path, std::string* error) {
-        this->file = fopen(path.c_str(), "rb");
-        if (!this->file) {
-            *error = "cannot open file";
-            return false;
-        }
-        if (fseeko(this->file, 0, SEEK_END) != 0) {
-            *error = "cannot read file";
-            return false;
-        }
-        off_t end = ftello(this->file);
-        if (end < 22) {
-            *error = "not a zip archive";
-            return false;
-        }
-        this->size = (uint64_t)end;
-
-        size_t tailSize = (size_t)std::min<uint64_t>(this->size, 65557);
-        std::string tail(tailSize, '\0');
-        if (!readAt(this->file, this->size - tailSize, &tail[0], tailSize)) {
-            *error = "cannot read archive";
-            return false;
-        }
-        size_t eocd = std::string::npos;
-        for (size_t i = tailSize - 22 + 1; i-- > 0;) {
-            if (rd32((const unsigned char*)tail.data() + i) == kEocdSig) {
-                eocd = i;
-                break;
-            }
-        }
-        if (eocd == std::string::npos) {
-            *error = "not a zip archive";
-            return false;
-        }
-
-        uint64_t totalEntries =
-            rd16((const unsigned char*)tail.data() + eocd + 10);
-        uint64_t centralSize =
-            rd32((const unsigned char*)tail.data() + eocd + 12);
-        uint64_t centralOffset =
-            rd32((const unsigned char*)tail.data() + eocd + 16);
-        if (totalEntries == 0xFFFF || centralSize == 0xFFFFFFFF ||
-            centralOffset == 0xFFFFFFFF) {
-            uint64_t eocdPosition = this->size - tailSize + eocd;
-            unsigned char locator[20];
-            if (eocdPosition >= 20 &&
-                readAt(this->file, eocdPosition - 20, locator,
-                       sizeof(locator)) &&
-                rd32(locator) == kZip64LocatorSig) {
-                unsigned char record[56];
-                uint64_t zip64Offset = rd64(locator + 8);
-                if (readAt(this->file, zip64Offset, record, sizeof(record)) &&
-                    rd32(record) == kZip64EocdSig) {
-                    totalEntries = rd64(record + 32);
-                    centralSize = rd64(record + 40);
-                    centralOffset = rd64(record + 48);
-                }
-            }
-        }
-        if (centralOffset > this->size ||
-            centralSize > this->size - centralOffset ||
-            centralSize > 64ULL * 1024ULL * 1024ULL) {
-            *error = "corrupt central directory";
-            return false;
-        }
-
-        std::string central((size_t)centralSize, '\0');
-        if (!readAt(this->file, centralOffset, &central[0], central.size())) {
-            *error = "cannot read central directory";
-            return false;
-        }
-
-        size_t pos = 0;
-        while (pos + 46 <= central.size()) {
-            const unsigned char* header =
-                (const unsigned char*)central.data() + pos;
-            if (rd32(header) != kCentralSig) break;
-            Entry entry;
-            entry.flags = rd16(header + 8);
-            entry.method = rd16(header + 10);
-            entry.compressedSize = rd32(header + 20);
-            entry.size = rd32(header + 24);
-            uint16_t nameLen = rd16(header + 28);
-            uint16_t extraLen = rd16(header + 30);
-            uint16_t commentLen = rd16(header + 32);
-            entry.localOffset = rd32(header + 42);
-            if (pos + 46 + nameLen + extraLen + commentLen > central.size())
-                break;
-            entry.name = central.substr(pos + 46, nameLen);
-            std::replace(entry.name.begin(), entry.name.end(), '\\', '/');
-            this->entries.push_back(std::move(entry));
-            pos += 46 + (size_t)nameLen + extraLen + commentLen;
-        }
-        if (this->entries.empty()) {
-            *error = "archive has no entries";
-            return false;
-        }
-        return true;
-    }
-
-    bool read(const std::string& name, std::string* out,
-              std::string* error) const {
-        const Entry* entry = nullptr;
-        for (const Entry& candidate : this->entries)
-            if (candidate.name == name) {
-                entry = &candidate;
-                break;
-            }
-        if (!entry) {
-            *error = "missing " + name;
-            return false;
-        }
-        if (entry->flags & 0x0001) {
-            *error = "encrypted archive";
-            return false;
-        }
-        if (entry->size > 32ULL * 1024ULL * 1024ULL ||
-            entry->compressedSize > 32ULL * 1024ULL * 1024ULL) {
-            *error = "entry too large";
-            return false;
-        }
-
-        unsigned char local[30];
-        if (!readAt(this->file, entry->localOffset, local, sizeof(local)) ||
-            rd32(local) != kLocalSig) {
-            *error = "corrupt local header";
-            return false;
-        }
-        uint16_t nameLen = rd16(local + 26);
-        uint16_t extraLen = rd16(local + 28);
-        uint64_t dataOffset = entry->localOffset + 30 + nameLen + extraLen;
-        if (dataOffset > this->size ||
-            entry->compressedSize > this->size - dataOffset) {
-            *error = "invalid entry size";
-            return false;
-        }
-
-        std::string compressed((size_t)entry->compressedSize, '\0');
-        if (!compressed.empty() &&
-            !readAt(this->file, dataOffset, &compressed[0],
-                    compressed.size())) {
-            *error = "cannot read entry";
-            return false;
-        }
-        if (entry->method == 0) {
-            if (compressed.size() != entry->size) {
-                *error = "invalid stored entry";
-                return false;
-            }
-            *out = std::move(compressed);
-            return true;
-        }
-        if (entry->method != 8) {
-            *error = "unsupported compression";
-            return false;
-        }
-
-        z_stream stream{};
-        if (inflateInit2(&stream, -MAX_WBITS) != Z_OK) {
-            *error = "cannot initialise zlib";
-            return false;
-        }
-        out->assign((size_t)entry->size, '\0');
-        stream.next_in = (Bytef*)compressed.data();
-        stream.avail_in = (uInt)compressed.size();
-        stream.next_out = (Bytef*)&(*out)[0];
-        stream.avail_out = (uInt)out->size();
-        int ret = inflate(&stream, Z_FINISH);
-        size_t written = out->size() - stream.avail_out;
-        inflateEnd(&stream);
-        if (ret != Z_STREAM_END || written != entry->size) {
-            *error = "corrupt deflate data";
-            out->clear();
-            return false;
-        }
-        return true;
-    }
-
-private:
-    struct Entry {
-        std::string name;
-        uint16_t flags = 0;
-        uint16_t method = 0;
-        uint64_t compressedSize = 0;
-        uint64_t size = 0;
-        uint64_t localOffset = 0;
-    };
-
-    FILE* file = nullptr;
-    uint64_t size = 0;
-    std::vector<Entry> entries;
-};
-
 std::string attribute(const std::string& tag, const std::string& name) {
     std::string lower = lowerCopy(tag);
     std::string needle = lowerCopy(name);
@@ -725,15 +505,13 @@ bool isTocDocument(const std::string& href) {
     return stem == "nav" || stem == "toc" || stem == "contents";
 }
 
-BookContent loadEpub(const std::string& path) {
-    BookContent content;
-
-    ZipArchive archive;
-    if (!archive.open(path, &content.error)) return content;
-
+/// Locates and reads the OPF package document: `opf` receives the file text,
+/// `opfPath` / `opfDir` its archive path and directory.
+bool readPackage(ZipReader& archive, std::string* opfPath, std::string* opfDir,
+                 std::string* error, std::string* opfText = nullptr) {
     std::string container;
-    if (!archive.read("META-INF/container.xml", &container, &content.error))
-        return content;
+    if (!archive.read("META-INF/container.xml", &container, error))
+        return false;
 
     size_t rootfile = findInsensitive(container, "<rootfile", 0);
     // Skip the enclosing <rootfiles> element.
@@ -746,22 +524,36 @@ BookContent loadEpub(const std::string& path) {
         rootfile = findInsensitive(container, "<rootfile", after);
     }
     if (rootfile == std::string::npos) {
-        content.error = "missing rootfile";
-        return content;
+        *error = "missing rootfile";
+        return false;
     }
     size_t rootEnd = container.find('>', rootfile);
-    std::string opfPath =
-        attribute(container.substr(rootfile, rootEnd - rootfile + 1),
-                  "full-path");
-    if (opfPath.empty()) {
-        content.error = "missing package path";
-        return content;
+    *opfPath = attribute(container.substr(rootfile, rootEnd - rootfile + 1),
+                         "full-path");
+    if (opfPath->empty()) {
+        *error = "missing package path";
+        return false;
     }
-    opfPath = percentDecode(opfPath);
-    std::string opfDir = directoryOf(opfPath);
+    *opfPath = percentDecode(*opfPath);
+    *opfDir = directoryOf(*opfPath);
+    if (!opfText) return true;
+    return archive.read(*opfPath, opfText, error);
+}
+
+BookContent loadEpub(const std::string& path) {
+    BookContent content;
+
+    ZipReader archive;
+    if (!archive.open(path, &content.error)) return content;
+
+    std::string opfPath;
+    std::string opfDir;
+    if (!readPackage(archive, &opfPath, &opfDir, &content.error))
+        return content;
 
     std::string opf;
     if (!archive.read(opfPath, &opf, &content.error)) return content;
+
 
     // Book title.
     size_t titleStart = findInsensitive(opf, "<dc:title", 0);
@@ -959,10 +751,104 @@ BookContent loadBookFile(const std::string& path) {
 
 bool loadBookImage(const std::string& bookPath, const std::string& entry,
                    std::string* bytes) {
-    ZipArchive archive;
+    return loadBookEntry(bookPath, entry, bytes);
+}
+
+bool loadBookEntry(const std::string& bookPath, const std::string& entry,
+                   std::string* bytes) {
+    ZipReader archive;
     std::string error;
     if (!archive.open(bookPath, &error)) return false;
     return archive.read(entry, bytes, &error) && !bytes->empty();
+}
+
+bool loadBookMeta(const std::string& path, BookMeta* meta) {
+    if (!meta) return false;
+
+    ZipReader archive;
+    std::string error;
+    if (!archive.open(path, &error)) return false;
+
+    std::string opf;
+    if (!readPackage(archive, &meta->packagePath, &meta->packageDir, &error,
+                     &opf))
+        return false;
+
+    auto readElement = [&opf](const char* name, std::string* out) {
+        const std::string openTag = std::string("<") + name;
+        size_t start = findInsensitive(opf, openTag, 0);
+        if (start == std::string::npos) return;
+        size_t open = opf.find('>', start);
+        size_t end = open == std::string::npos
+                         ? std::string::npos
+                         : findInsensitive(opf, std::string("</") + name, open);
+        if (open == std::string::npos || end == std::string::npos) return;
+        *out = stripTags(opf.substr(open + 1, end - open - 1));
+    };
+    readElement("dc:title", &meta->title);
+    readElement("dc:creator", &meta->author);
+
+    // Manifest id -> href / media type / properties, so the cover reference
+    // can be resolved either by id (EPUB 2 <meta name="cover">) or by the
+    // EPUB 3 `cover-image` property.
+    struct Item {
+        std::string id;
+        std::string href;
+        std::string mediaType;
+        std::string properties;
+    };
+    std::vector<Item> items;
+    size_t manifestPos = findInsensitive(opf, "<manifest", 0);
+    size_t manifestEnd = manifestPos == std::string::npos
+                             ? std::string::npos
+                             : findInsensitive(opf, "</manifest", manifestPos);
+    if (manifestPos != std::string::npos && manifestEnd != std::string::npos) {
+        size_t pos = manifestPos;
+        while (true) {
+            size_t item = findInsensitive(opf, "<item", pos);
+            if (item == std::string::npos || item >= manifestEnd) break;
+            size_t itemEnd = opf.find('>', item);
+            if (itemEnd == std::string::npos || itemEnd > manifestEnd) break;
+            std::string tag = opf.substr(item, itemEnd - item + 1);
+            Item entry;
+            entry.id = attribute(tag, "id");
+            entry.href = percentDecode(attribute(tag, "href"));
+            entry.mediaType = attribute(tag, "media-type");
+            entry.properties = attribute(tag, "properties");
+            if (!entry.id.empty() && !entry.href.empty())
+                items.push_back(std::move(entry));
+            pos = itemEnd + 1;
+        }
+    }
+
+    std::string coverId;
+    size_t pos = 0;
+    while (true) {
+        size_t metaPos = findInsensitive(opf, "<meta", pos);
+        if (metaPos == std::string::npos) break;
+        size_t metaEnd = opf.find('>', metaPos);
+        if (metaEnd == std::string::npos) break;
+        std::string tag = opf.substr(metaPos, metaEnd - metaPos + 1);
+        if (lowerCopy(attribute(tag, "name")) == "cover") {
+            coverId = attribute(tag, "content");
+            if (!coverId.empty()) break;
+        }
+        pos = metaEnd + 1;
+    }
+
+    for (const Item& item : items) {
+        const bool byId = !coverId.empty() && item.id == coverId;
+        const bool byProperty = hasToken(item.properties, "cover-image");
+        const bool byName =
+            item.mediaType.compare(0, 6, "image/") == 0 &&
+            lowerCopy(item.id + " " + item.href).find("cover") !=
+                std::string::npos;
+        if (!(byId || byProperty || byName)) continue;
+        if (item.mediaType.compare(0, 6, "image/") != 0) continue;
+        meta->coverEntry = resolvePath(meta->packageDir, item.href);
+        break;
+    }
+    return true;
 }
 
 bool parseBookHeading(const std::string& line, int* level,

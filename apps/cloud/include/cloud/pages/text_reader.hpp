@@ -41,6 +41,8 @@ private:
     void nextChapter();
     void previousChapter();
     void updateStatus();
+    /// Writes chapter / page position back to the bookshelf.
+    void saveProgress();
     /// Y: chapter list, so a long book can be navigated by its table of
     /// contents instead of paging through everything.
     void showToc();

@@ -4,22 +4,30 @@
 
 #include "cloud/main_activity.hpp"
 
+#include <cpr/async.h>
+
 #include <cstdlib>
 #include <ctime>
 #include <functional>
+#include <memory>
 #include <vector>
 
 #include "cloud/drive/drive_manager.hpp"
+#include "cloud/drive/listening_store.hpp"
 #include "cloud/drive/music_session.hpp"
+#include "cloud/drive/recent_store.hpp"
 #include "cloud/pages/downloads_page.hpp"
 #include "cloud/pages/file_list_page.hpp"
 #include "cloud/pages/profile_page.hpp"
+#include "cloud/pages/recent_page.hpp"
 #include "cloud/ui/boot_splash.hpp"
 #include "cloud/ui/now_playing_overlay.hpp"
+#include "cloud/ui/perf_overlay.hpp"
 #include "cloud/ui/status_bar.hpp"
 #include "cloud/update_check.hpp"
 #include "cloud/util/analytics.hpp"
 #include "cloud/util/announcement.hpp"
+#include "cloud/util/book_library.hpp"
 #include "cloud/util/sd_share.hpp"
 #include "cloud/util/time_sync.hpp"
 #include "nxkit/config.hpp"
@@ -34,6 +42,9 @@ namespace {
 constexpr int kDownloadsTabIndex = 2;
 
 AutoTabFrame* gTabs = nullptr;
+AutoSidebarItem* gRecentTab = nullptr;
+RecentPage* gRecentPage = nullptr;
+std::shared_ptr<bool> gTabsAlive = std::make_shared<bool>(true);
 
 /// Drive name pill pinned to the right end of the tab bar. It is a passive
 /// indicator; switching lives on the profile page.
@@ -225,8 +236,9 @@ void showAppToast(const std::string& text) {
     });
 }
 
-static void addTab(AutoTabFrame* tabs, const std::string& label,
-                   const std::string& pageKey, TabViewCreator creator) {
+static AutoSidebarItem* addTab(AutoTabFrame* tabs, const std::string& label,
+                               const std::string& pageKey,
+                               TabViewCreator creator) {
     AutoSidebarItem* item = new AutoSidebarItem();
     // Plain items take the active background colour, so the current section is
     // a single accent pill instead of a heavy tab bar.
@@ -241,10 +253,82 @@ static void addTab(AutoTabFrame* tabs, const std::string& label,
     item->getActiveEvent()->subscribe(
         [pageKey](brls::View*) { reportUsage("page", pageKey); });
     tabs->addTab(item, std::move(creator));
+    return item;
+}
+
+bool recentTabWanted() {
+    for (const RecentItem& item : RecentStore::instance().items())
+        if (item.file.mediaKind() == MediaKind::Video) return true;
+    if (!ListeningStore::instance().albums().empty()) return true;
+    return !BookLibrary::instance().snapshot().empty();
+}
+
+void updateHistoryTabs();
+
+/// 书架标签默认按库里已有书籍显示。全新设备上 books.json 还是空的，书架页
+/// 又是按需创建，导致标签永远不出现、也无法触发扫描；这里在后台补一次。
+bool gBooksScanStarted = false;
+
+void startInitialBookScan() {
+    if (gBooksScanStarted) return;
+    if (!BookLibrary::instance().snapshot().empty()) return;
+    gBooksScanStarted = true;
+    cpr::async([] {
+        BookLibrary::instance().rescan();
+        brls::sync([] {
+            if (*gTabsAlive) updateHistoryTabs();
+        });
+    });
+}
+
+/// 视频 / 专辑 / 书架都会收进「最近」页；三者都没有记录时主标签隐藏。
+void updateHistoryTabs() {
+    if (!gTabs) return;
+
+    // 先让页面收起空分类的二级标签，再决定主标签是否还有内容。
+    if (gRecentPage) gRecentPage->refreshSubtabs();
+
+    if (gRecentTab)
+        gRecentTab->setVisibility(recentTabWanted()
+                                      ? brls::Visibility::VISIBLE
+                                      : brls::Visibility::GONE);
+
+    // 历史被清空时当前标签可能刚被隐藏，切到第一个可见标签。
+    const int active = gTabs->getActiveIndex();
+    AutoSidebarItem* current =
+        active >= 0 ? gTabs->getTab((size_t)active) : nullptr;
+    if (!current || current->getVisibility() == brls::Visibility::VISIBLE)
+        return;
+    for (size_t i = 0; i < gTabs->getTabCount(); i++) {
+        AutoSidebarItem* candidate = gTabs->getTab(i);
+        if (candidate &&
+            candidate->getVisibility() == brls::Visibility::VISIBLE) {
+            gTabs->focusTab((int)i);
+            break;
+        }
+    }
+}
+
+void scheduleHistoryTabRefresh() {
+    brls::delay(1000, [] {
+        if (!*gTabsAlive) return;
+        // 只在主界面轮询，避免在播放器 / 阅读器里悄悄切换标签。
+        if (gTabs && brls::Application::getActivitiesStack().size() <= 1)
+            updateHistoryTabs();
+        scheduleHistoryTabRefresh();
+    });
+}
+
+MainActivity::~MainActivity() {
+    *gTabsAlive = false;
+    gTabs = nullptr;
+    gRecentTab = nullptr;
+    gRecentPage = nullptr;
 }
 
 brls::View* MainActivity::createContentView() {
     brls::Theme theme = brls::Application::getTheme();
+    *gTabsAlive = true;
 
     const bool showSplash =
         nxkit::Config::instance().getBool("ui.boot_splash", true);
@@ -254,8 +338,8 @@ brls::View* MainActivity::createContentView() {
     AutoTabFrame* tabs = new AutoTabFrame();
     // Minimal top navigation: the home screen owns the rest of the display.
     tabs->setSideBarPosition(AutoTabBarPosition::TOP);
-    // Land on the recent page (TV home) when the app opens.
-    tabs->setDefaultTabIndex(0);
+    // 空的历史标签不会显示，落在第一个有内容的标签上。
+    tabs->setDefaultTabIndex(recentTabWanted() ? 0 : 1);
     tabs->setFontSize(17);
     tabs->setBackgroundColor(theme["cloud/bg"]);
 
@@ -270,8 +354,10 @@ brls::View* MainActivity::createContentView() {
     tabs->setItemActiveTextColor(nvgRGB(255, 255, 255));
     tabs->setItemDefaultBackgroundColor(nvgRGBA(0, 0, 0, 0));
 
-    addTab(tabs, "cloud/tab/recent"_i18n, "recent", [] {
-        return new FileListPage(FileListPage::Mode::Recent);
+    gRecentTab = addTab(tabs, "cloud/tab/recent"_i18n, "recent", [] {
+        auto* page = new RecentPage();
+        gRecentPage = page;
+        return page;
     });
     addTab(tabs, "cloud/tab/files"_i18n, "files",
            [] { return new FileListPage(); });
@@ -287,6 +373,9 @@ brls::View* MainActivity::createContentView() {
     refreshProviderBadge();
 
     gTabs = tabs;
+    updateHistoryTabs();
+    startInitialBookScan();
+    scheduleHistoryTabRefresh();
 
     // L / R switch sections from anywhere. The top bar is still reachable by
     // moving up out of the content, but this keeps section switching working
@@ -380,6 +469,8 @@ brls::View* MainActivity::createContentView() {
     // "Now playing" pill + R3 back to the player, shared with the viewers. It
     // sits above the status bar when that one is visible.
     attachNowPlayingOverlay(root, statusBar ? 24.0f + 73.0f : 24.0f);
+    // Perf readout floats on the very top edge of the app, one line only.
+    attachPerfOverlay(root);
 
     // Switch-style intro on top of everything; it removes itself once the
     // animation is over and hands focus back to the shell. Can be turned off

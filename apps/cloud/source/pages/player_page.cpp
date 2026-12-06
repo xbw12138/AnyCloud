@@ -21,10 +21,12 @@
 #include <switch.h>
 #endif
 
+#include "cloud/drive/listening_store.hpp"
 #include "cloud/drive/music_session.hpp"
 #include "cloud/drive/playback_store.hpp"
 #include "cloud/drive/recent_store.hpp"
 #include "cloud/ui/loading_spinner.hpp"
+#include "cloud/ui/perf_overlay.hpp"
 #include "cloud/util/audio_name.hpp"
 #include "cloud/util/error_log.hpp"
 #include "cloud/util/trace_log.hpp"
@@ -1094,17 +1096,6 @@ std::string aspectLabel(const AspectOption& option) {
     return option.label;
 }
 
-std::string asrQualityLabel(int mode) {
-    if (mode <= 0) return "cloud/player/asr_quality_fast"_i18n;
-    if (mode >= 2) return "cloud/player/asr_quality_accurate"_i18n;
-    return "cloud/player/asr_quality_balanced"_i18n;
-}
-
-std::string asrLatencyLabel(int mode) {
-    return mode <= 0 ? "cloud/player/asr_latency_low"_i18n
-                     : "cloud/player/asr_latency_normal"_i18n;
-}
-
 /// Random generator shared by every shuffle round of the session.
 std::mt19937& audioRng() {
     static std::mt19937 rng(
@@ -1163,8 +1154,19 @@ public:
 
         const float fontSize = 26.0f;
         const float maxWidth = width * 0.78f;
-        std::vector<std::string> lines =
-            wrap(vg, this->text, fontSize, maxWidth, 2);
+        // draw() runs every frame while a caption is on screen; measuring the
+        // glyphs again for an unchanged hypothesis would cost milliseconds.
+        if (this->cachedWidth != width || this->cachedText != this->text) {
+            this->cachedText = this->text;
+            this->cachedWidth = width;
+            this->cachedLines = wrap(vg, this->text, fontSize, maxWidth, 2);
+            this->cachedTextWidth = 0;
+            for (const auto& line : this->cachedLines)
+                this->cachedTextWidth =
+                    std::max(this->cachedTextWidth,
+                             audioTextWidth(vg, line, fontSize));
+        }
+        const std::vector<std::string>& lines = this->cachedLines;
         if (lines.empty()) return;
 
         const float lineHeight = fontSize * 1.32f;
@@ -1172,10 +1174,7 @@ public:
         const float bottom = y + height * 0.865f;
         const float top = bottom - blockHeight;
 
-        float textWidth = 0;
-        for (const auto& line : lines)
-            textWidth = std::max(textWidth,
-                                 audioTextWidth(vg, line, fontSize));
+        const float textWidth = this->cachedTextWidth;
         const float padX = 18.0f;
         const float padY = 9.0f;
 
@@ -1202,6 +1201,11 @@ public:
     }
 
 private:
+    std::string cachedText;
+    std::vector<std::string> cachedLines;
+    float cachedWidth = -1.0f;
+    float cachedTextWidth = 0.0f;
+
     /// Greedy UTF-8 wrap that keeps at most `maxLines` lines; the last line is
     /// ellipsized when the hypothesis is longer than the plate.
     static std::vector<std::string> wrap(NVGcontext* vg,
@@ -1439,6 +1443,8 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
         this->addView(this->nextPanel);
     }
 
+    attachPerfOverlay(this);
+
 #ifdef NXKIT_WITH_MPV
     // A: pause / resume. Left/Right: seek. B: exit.
     this->registerAction(
@@ -1648,9 +1654,12 @@ PlayerPage::~PlayerPage() {
 #ifdef NXKIT_WITH_MPV
     auto& mpv = nxkit::MPVCore::instance();
     mpv.getEvent()->unsubscribe(this->eventSub);
-    // Music keeps playing after the page is closed, so browsing the library
-    // does not cut the track. Anything that starts a new stream replaces it.
+    // Both streams publish decoder stats; drop them when the page goes away so
+    // the global HUD does not keep showing a closed file.
+    cloud::clearPlayerPerfStats();
     if (!this->isAudio) {
+        // Music keeps playing after the page is closed, so browsing the library
+        // does not cut the track. Anything that starts a new stream replaces it.
         mpv.stop();
         mpv.reset();
     }
@@ -2102,10 +2111,6 @@ void PlayerPage::loadPlaybackSettings() {
     this->showKeyHint = config.getBool("player.show_hint", true);
     this->autoplayNext = config.getBool("player.autoplay", true);
     this->liveSubtitles = config.getBool("player.live_subtitles", false);
-    this->asrQuality = config.getInt("player.asr_quality", 1);
-    this->asrLatency = config.getInt("player.asr_latency", 1);
-    if (this->asrQuality < 0 || this->asrQuality > 2) this->asrQuality = 1;
-    if (this->asrLatency < 0 || this->asrLatency > 1) this->asrLatency = 1;
 
 #ifdef NXKIT_WITH_MPV
     const int volume = config.getInt("player.volume", -1);
@@ -2127,8 +2132,6 @@ void PlayerPage::storePlaybackSettings() {
     config.setInt("player.aspect", this->aspectIndex);
     config.setBool("player.subtitles", this->subtitlesEnabled);
     config.setBool("player.live_subtitles", this->liveSubtitles);
-    config.setInt("player.asr_quality", this->asrQuality);
-    config.setInt("player.asr_latency", this->asrLatency);
 #ifdef NXKIT_WITH_MPV
     config.setInt("player.volume", nxkit::MPVCore::VIDEO_VOLUME);
 #endif
@@ -2156,9 +2159,27 @@ void PlayerPage::ensureAsrModel() {
             [this, alive = this->alive] {
                 this->showPlayerMessage(
                     "cloud/player/live_sub_downloading"_i18n);
+                auto lastShown = std::make_shared<std::chrono::steady_clock::time_point>(
+                    std::chrono::steady_clock::now() -
+                    std::chrono::seconds(2));
                 downloadAsrModel(
-                    [this, alive](int percent, const std::string& status) {
-                        if (status != "downloading" || percent % 5 != 0) return;
+                    [this, alive, lastShown](int percent,
+                                             const std::string& status) {
+                        if (status == "extracting") {
+                            brls::sync([this, alive] {
+                                if (!*alive) return;
+                                this->showPlayerMessage(
+                                    "cloud/player/live_sub_extracting"_i18n);
+                            });
+                            return;
+                        }
+                        if (status != "downloading") return;
+                        // Refresh at most once a second: the hint hides itself
+                        // after three seconds, and a slow link can keep one
+                        // percent for a long time.
+                        const auto now = std::chrono::steady_clock::now();
+                        if (now - *lastShown < std::chrono::seconds(1)) return;
+                        *lastShown = now;
                         brls::sync([this, alive, percent] {
                             if (!*alive) return;
                             this->showPlayerMessage(brls::getStr(
@@ -2195,11 +2216,9 @@ void PlayerPage::startLiveSubtitles() {
     if (this->isAudio || !this->liveSubtitles || this->lastUrl.empty()) return;
 
     LiveAsr& asr = LiveAsr::instance();
-    // The decoding preset is a file the model reads once, so it is written
-    // before every start; the speed/accuracy choice also decides how far the
-    // tap runs ahead of the picture.
-    LiveAsr::applyQuality(this->asrQuality);
-    asr.setLookaheadMs(this->asrLatency == 0 ? 200 : 800);
+    // Balanced decoding with the standard sync is the best compromise found on
+    // hardware: the presets are not configurable any more.
+    LiveAsr::applyQuality(1);
     asr.setTextCallback([this, alive = this->alive](const std::string& text,
                                                     bool final) {
         brls::sync([this, alive, text, final] {
@@ -2242,86 +2261,6 @@ void PlayerPage::stopLiveSubtitles() {
     asr.setStatusCallback({});
     ++this->captionToken;
     if (this->captionView) this->captionView->setText("");
-}
-
-void PlayerPage::showLiveSubtitleMenu() {
-    std::vector<std::string> items;
-    items.push_back(this->liveSubtitles
-                        ? "cloud/player/live_sub_turn_off"_i18n
-                        : "cloud/player/live_sub_turn_on"_i18n);
-    items.push_back(brls::getStr("cloud/player/asr_quality_current",
-                                 asrQualityLabel(this->asrQuality)));
-    items.push_back(brls::getStr("cloud/player/asr_latency_current",
-                                 asrLatencyLabel(this->asrLatency)));
-
-    // The submenus have to open after this dropdown has dismissed itself, so
-    // the choice is collected first and acted on in the dismiss callback.
-    auto choice = std::make_shared<int>(-1);
-    brls::Dropdown* dropdown = new brls::Dropdown(
-        "cloud/player/live_sub_menu"_i18n, items,
-        [choice](int selected) { *choice = selected; }, 0,
-        [this, choice](int) {
-            if (*choice == 0)
-                this->toggleLiveSubtitles();
-            else if (*choice == 1)
-                this->showAsrQualityMenu();
-            else if (*choice == 2)
-                this->showAsrLatencyMenu();
-        });
-    brls::Application::pushActivity(new brls::Activity(dropdown));
-}
-
-void PlayerPage::showAsrQualityMenu() {
-    std::vector<std::string> items = {
-        "cloud/player/asr_quality_fast"_i18n,
-        "cloud/player/asr_quality_balanced"_i18n,
-        "cloud/player/asr_quality_accurate"_i18n,
-    };
-    brls::Dropdown* dropdown = new brls::Dropdown(
-        "cloud/player/asr_quality"_i18n, items,
-        [this](int selected) { this->applyAsrQuality(selected); },
-        this->asrQuality);
-    brls::Application::pushActivity(new brls::Activity(dropdown));
-}
-
-void PlayerPage::showAsrLatencyMenu() {
-    std::vector<std::string> items = {
-        "cloud/player/asr_latency_low"_i18n,
-        "cloud/player/asr_latency_normal"_i18n,
-    };
-    brls::Dropdown* dropdown = new brls::Dropdown(
-        "cloud/player/asr_latency"_i18n, items,
-        [this](int selected) {
-            if (selected < 0 || selected > 1) return;
-            this->asrLatency = selected;
-            LiveAsr::instance().setLookaheadMs(selected == 0 ? 200 : 800);
-            this->storePlaybackSettings();
-            this->showPlayerMessage(brls::getStr(
-                "cloud/player/asr_latency_on", asrLatencyLabel(selected)));
-        },
-        this->asrLatency);
-    brls::Application::pushActivity(new brls::Activity(dropdown));
-}
-
-void PlayerPage::applyAsrQuality(int mode) {
-    if (mode < 0 || mode > 2) mode = 1;
-    this->asrQuality = mode;
-    this->storePlaybackSettings();
-
-    const bool wasRunning = LiveAsr::instance().running();
-    // The preset lives in the model config and is read once at load time, so
-    // the tap is stopped, the file rewritten and the cached model dropped
-    // before it is started again.
-    this->stopLiveSubtitles();
-    LiveAsr::applyQuality(mode);
-    LiveAsr::unloadModel();
-    if (wasRunning && this->liveSubtitles) {
-        this->showPlayerMessage("cloud/player/asr_reloading"_i18n);
-        this->startLiveSubtitles();
-    } else {
-        this->showPlayerMessage(brls::getStr(
-            "cloud/player/asr_quality_on", asrQualityLabel(mode)));
-    }
 }
 
 void PlayerPage::showSettingsMenu() {
@@ -2384,7 +2323,7 @@ void PlayerPage::showSettingsMenu() {
                     this->showSleepTimerMenu();
                     break;
                 case 6:
-                    this->showLiveSubtitleMenu();
+                    this->toggleLiveSubtitles();
                     break;
                 default:
                     break;
@@ -2946,7 +2885,51 @@ void PlayerPage::fetchStoreMeta() {
                        if (!*alive || !this->stage) return;
                        this->stage->applyMeta(meta.album, meta.year,
                                               meta.coverPath);
+                       // The album wall lives off the same record, so hand it
+                       // the scraped artwork instead of looking it up again.
+                       if (!meta.coverPath.empty())
+                           ListeningStore::instance().setCover(
+                               this->provider, this->playlist,
+                               this->playlistIndex, meta.coverPath);
                    });
+}
+
+void PlayerPage::publishPerfStats() {
+#ifdef NXKIT_WITH_MPV
+    auto& mpv = nxkit::MPVCore::instance();
+    cloud::PlayerPerfStats stats;
+    if (this->isAudio) {
+        stats.audio = true;
+        stats.codec = mpv.getString("audio-params/format");
+        if (stats.codec.empty()) stats.codec = mpv.getString("audio-codec-name");
+        stats.sampleRate = (int)mpv.getInt("audio-params/samplerate");
+        stats.channels = (int)mpv.getInt("audio-params/channel-count");
+        if (stats.channels <= 0)
+            stats.channels = (int)mpv.getInt("audio-out-params/channel-count");
+        stats.cacheSeconds = mpv.getDouble("demuxer-cache-duration");
+        if (stats.codec.empty() && stats.sampleRate <= 0 &&
+            stats.channels <= 0) {
+            cloud::clearPlayerPerfStats();
+            return;
+        }
+        cloud::setPlayerPerfStats(stats);
+        return;
+    }
+    stats.codec = mpv.getString("video-format");
+    stats.width = (int)mpv.getInt("video-params/w");
+    stats.height = (int)mpv.getInt("video-params/h");
+    if (stats.codec.empty() || stats.width <= 0 || stats.height <= 0) {
+        cloud::clearPlayerPerfStats();
+        return;
+    }
+    stats.fps = mpv.getDouble("container-fps");
+    if (stats.fps <= 0) stats.fps = mpv.getDouble("estimated-vf-fps");
+    const std::string hwdec = mpv.getString("hwdec-current");
+    stats.hwdec = (hwdec.empty() || hwdec == "no") ? "SW" : hwdec;
+    stats.droppedFrames = mpv.getInt("frame-drop-count");
+    stats.cacheSeconds = mpv.getDouble("demuxer-cache-duration");
+    cloud::setPlayerPerfStats(stats);
+#endif
 }
 
 void PlayerPage::updateOsd() {
@@ -2954,6 +2937,7 @@ void PlayerPage::updateOsd() {
     auto& mpv = nxkit::MPVCore::instance();
 
     if (this->isAudio) {
+        this->publishPerfStats();
         if (!this->stage) return;
         const double duration = this->mediaDuration();
         const bool running = !mpv.isPaused() && !mpv.isStopped();
@@ -2982,7 +2966,11 @@ void PlayerPage::updateOsd() {
         return;
     }
 
-    if (mpv.isStopped()) return;
+    if (mpv.isStopped()) {
+        cloud::clearPlayerPerfStats();
+        return;
+    }
+    this->publishPerfStats();
 
     // Once the picture is running the arc must go away even if the status line
     // was never cleared.

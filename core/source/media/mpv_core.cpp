@@ -272,6 +272,12 @@ void MPVCore::init() {
 #if defined(__SWITCH__)
     mpv_set_option_string(mpv, "vd-lavc-dr", "no");
     mpv_set_option_string(mpv, "vd-lavc-threads", "4");
+    // The bridge is a local HTTP server and already retries failed SMB reads.
+    // mpv's default libavformat reconnect restarts the whole URL from byte 0
+    // when the stream is cut, and that reopen path is what crashed libavcodec
+    // on 4K files; a real failure should stop playback instead.
+    mpv_set_option_string(mpv, "stream-lavf-o",
+                          "reconnect=0,reconnect_streamed=0");
     // This should fix random crash, but I don't know why.
     mpv_set_option_string(mpv, "opengl-glfinish", "yes");
     // On-device diagnostics: mpv logs end up next to the app config.

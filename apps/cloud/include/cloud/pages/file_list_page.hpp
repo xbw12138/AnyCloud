@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "cloud/drive/drive_provider.hpp"
+#include "cloud/drive/listening_store.hpp"
 #include "nxkit/ui/auto_tab_frame.hpp"
 
 class RecyclingGrid;
@@ -27,7 +28,7 @@ class CloudEmptyView;
 /// lists media opened from the browser, persisted by RecentStore.
 class FileListPage : public brls::Box, public BackRequestHandler {
 public:
-    enum class Mode { Browse, Picker, Recent };
+    enum class Mode { Browse, Picker, Recent, Albums };
 
     /// Browse mode: lists the provider root.
     FileListPage();
@@ -85,11 +86,20 @@ private:
     void applySearchResults(const std::vector<DriveFile>& files,
                             const std::string& error);
     void refreshRecent();
+    /// Albums mode: fills the wall from ListeningStore.
+    void refreshAlbums();
     void applySort();
     void showSortMenu();
     /// Recent mode: remove the entry or clear the whole list (X / Y).
     void showRecentActions(size_t index);
     void confirmClearRecent();
+    /// Recent mode: open the video entry at `index`.
+    void openRecentTimelineItem(size_t index);
+    /// Albums mode: open the album at `index`, resuming its last track.
+    void openAlbum(size_t index);
+    /// Albums mode: remove one album or clear the whole listening history.
+    void showAlbumActions(size_t index);
+    void confirmClearAlbums();
     void toggleViewMode();
     void updateBreadcrumb();
     void updateSubtitle();

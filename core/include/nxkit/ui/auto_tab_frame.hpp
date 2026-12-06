@@ -159,6 +159,8 @@ public:
     bool isHaveTab(const std::string& name);
     AutoSidebarItem* getTab(const std::string& name);
     AutoSidebarItem* getTab(size_t index);
+    /// Number of registered tabs, including hidden ones.
+    size_t getTabCount();
 
     static brls::View* create();
     ~AutoTabFrame() override;

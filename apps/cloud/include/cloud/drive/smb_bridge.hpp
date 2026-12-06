@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <map>
 #include <mutex>
@@ -38,6 +39,13 @@ public:
     /// can run it once and keep media opens free of any wait.
     std::string start();
 
+    /// Stops the listener and unblocks every client. Must run while the
+    /// platform is still alive: leaving accept()/recv() blocked makes libnx's
+    /// socketExit hang, which is the black screen seen after quitting.
+    void stop();
+    /// True once stop() was called; long transfers should bail out.
+    bool stopping() const { return this->stopFlag.load(); }
+
 private:
     SmbBridge() = default;
     ~SmbBridge() = default;
@@ -50,14 +58,26 @@ private:
     static void* listenEntry(void* arg);
     static void* workEntry(void* arg);
 
+    void trackClient(int fd);
+    void untrackClient(int fd);
+
     mutable std::mutex mutex;
     std::condition_variable ready;
     std::map<std::string, SmbConfig> credentials;
     std::string base;
     bool starting = false;
     bool finished = false;
-    /// Port the listener bound last, used to check it is still alive.
+    /// Port the listener bound last, used in the restart log.
     int listenPort = 0;
+    /// Set by the listener thread while accept() is running. A port probe is
+    /// unreliable here: the bind check reports a live listener as free on this
+    /// stack, which restarted it on every media open.
+    std::atomic<bool> listenerAlive{false};
+
+    std::atomic<bool> stopFlag{false};
+    std::mutex clientsMutex;
+    /// Accepted sockets that are not closed yet, so stop() can shut them down.
+    std::vector<int> clients;
 
     std::mutex queueMutex;
     std::condition_variable queueReady;

@@ -79,16 +79,25 @@ void NowPlayingOverlay::draw(NVGcontext* vg, float x, float y, float width,
     const float hintWidth = 96.0f;
 
     std::string title = session.title();
-    if (title.empty()) title = brls::getStr("cloud/player/now_playing");
-    title = fitText(vg, title, 16.0f, textRight - textX - hintWidth);
+    const std::string rawArtist = session.artist();
+    if (this->cachedWidth != width || this->cachedTitleSource != title ||
+        this->cachedArtistSource != rawArtist) {
+        this->cachedWidth = width;
+        this->cachedTitleSource = title;
+        this->cachedArtistSource = rawArtist;
+        if (title.empty()) title = brls::getStr("cloud/player/now_playing");
+        this->cachedTitle =
+            fitText(vg, title, 16.0f, textRight - textX - hintWidth);
+        this->cachedArtist =
+            fitText(vg, rawArtist, 12.0f, textRight - textX - hintWidth);
+    }
     nvgFontSize(vg, 16.0f);
     nvgFillColor(vg, nvgRGBA(255, 255, 255, 238));
-    nvgText(vg, textX, y + 21.0f, title.c_str(), nullptr);
+    nvgText(vg, textX, y + 21.0f, this->cachedTitle.c_str(), nullptr);
     // Bundled fonts have no bold face; a hair of offset fakes it.
-    nvgText(vg, textX + 0.6f, y + 21.0f, title.c_str(), nullptr);
+    nvgText(vg, textX + 0.6f, y + 21.0f, this->cachedTitle.c_str(), nullptr);
 
-    const std::string artist =
-        fitText(vg, session.artist(), 12.0f, textRight - textX - hintWidth);
+    const std::string& artist = this->cachedArtist;
     nvgFontSize(vg, 12.0f);
     nvgFillColor(vg, nvgRGBA(255, 255, 255, 132));
     nvgText(vg, textX, y + 41.0f, artist.c_str(), nullptr);

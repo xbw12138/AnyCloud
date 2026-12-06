@@ -7,6 +7,8 @@
 
 #include <borealis.hpp>
 
+#include <string>
+
 namespace cloud {
 
 /// Small pill in the lower right corner: animated bars, track title, artist and
@@ -17,6 +19,15 @@ public:
 
     void draw(NVGcontext* vg, float x, float y, float width, float height,
               brls::Style style, brls::FrameContext* ctx) override;
+
+private:
+    /// Text measurement is expensive, and draw() runs at 60 fps. The fitted
+    /// title/artist only change with the track or the pill width.
+    std::string cachedTitleSource;
+    std::string cachedArtistSource;
+    std::string cachedTitle;
+    std::string cachedArtist;
+    float cachedWidth = -1.0f;
 };
 
 /// Adds the overlay to `page` (lower right corner) and binds R3 there to jump

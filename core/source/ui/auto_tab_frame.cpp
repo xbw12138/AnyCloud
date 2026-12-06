@@ -21,6 +21,8 @@
 #include "nxkit/ui/svg_image.hpp"
 #include "nxkit/ui/button_refresh.hpp"
 
+#include <algorithm>
+
 /**
  * auto tab frame
  */
@@ -219,11 +221,20 @@ void AutoTabFrame::focus2NextTab() {
     size_t sideBarNum = this->group.size();
     if (sideBarNum == 0) return;
 
+    // Hidden tabs (no history yet) must be skipped, otherwise LB/RB land on a
+    // tab the user cannot see.
+    std::vector<int> visible;
+    for (size_t i = 0; i < sideBarNum; i++)
+        if (AutoSidebarItem* item = this->getTab(i))
+            if (item->getVisibility() == brls::Visibility::VISIBLE)
+                visible.push_back((int)i);
+    if (visible.empty()) return;
+
     int currentIndex = this->group.getActiveIndex();
-    if (currentIndex < 0) {
-        // not found
-        this->focusTab(0);
-    } else if (sideBarNum == 1) {
+    auto it = std::find(visible.begin(), visible.end(), currentIndex);
+    if (it == visible.end()) {
+        this->focusTab(visible.front());
+    } else if (visible.size() == 1) {
         // shake highlight
         if (this->isHorizontal)
             brls::Application::getCurrentFocus()->shakeHighlight(
@@ -231,11 +242,9 @@ void AutoTabFrame::focus2NextTab() {
         else
             brls::Application::getCurrentFocus()->shakeHighlight(
                 brls::FocusDirection::DOWN);
-    } else if (currentIndex + 1 >= (int)sideBarNum) {
-        // loop
-        this->focusTab(0);
     } else {
-        this->focusTab(currentIndex + 1);
+        size_t pos = (size_t)(it - visible.begin());
+        this->focusTab(visible[(pos + 1) % visible.size()]);
     }
 }
 
@@ -243,23 +252,27 @@ void AutoTabFrame::focus2LastTab() {
     size_t sideBarNum = this->group.size();
     if (sideBarNum == 0) return;
 
+    std::vector<int> visible;
+    for (size_t i = 0; i < sideBarNum; i++)
+        if (AutoSidebarItem* item = this->getTab(i))
+            if (item->getVisibility() == brls::Visibility::VISIBLE)
+                visible.push_back((int)i);
+    if (visible.empty()) return;
+
     int currentIndex = this->group.getActiveIndex();
-    if (currentIndex < 0) {
-        // not found
-        this->focusTab(0);
-    } else if (sideBarNum == 1) {
-        // shake highlight
+    auto it = std::find(visible.begin(), visible.end(), currentIndex);
+    if (it == visible.end()) {
+        this->focusTab(visible.front());
+    } else if (visible.size() == 1) {
         if (this->isHorizontal)
             brls::Application::getCurrentFocus()->shakeHighlight(
                 brls::FocusDirection::LEFT);
         else
             brls::Application::getCurrentFocus()->shakeHighlight(
                 brls::FocusDirection::UP);
-    } else if (currentIndex == 0) {
-        // loop
-        this->focusTab(sideBarNum - 1);
     } else {
-        this->focusTab(currentIndex - 1);
+        size_t pos = (size_t)(it - visible.begin());
+        this->focusTab(visible[(pos + visible.size() - 1) % visible.size()]);
     }
 }
 
@@ -309,6 +322,8 @@ AutoSidebarItem* AutoTabFrame::getTab(size_t value) {
     }
     return nullptr;
 }
+
+size_t AutoTabFrame::getTabCount() { return this->group.size(); }
 
 void AutoTabFrame::handleXMLElement(tinyxml2::XMLElement* element) {
     std::string name = element->Name();

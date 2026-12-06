@@ -4,6 +4,7 @@
 
 #include "cloud/drive/recent_store.hpp"
 
+#include <ctime>
 #include <fstream>
 
 #include <nlohmann/json.hpp>
@@ -29,6 +30,15 @@ RecentStore::RecentStore() { this->load(); }
 
 std::vector<DriveFile> RecentStore::files() const {
     std::lock_guard<std::mutex> lock(this->mutex);
+    std::vector<DriveFile> files;
+    files.reserve(this->entries.size());
+    for (const RecentItem& item : this->entries)
+        files.push_back(item.file);
+    return files;
+}
+
+std::vector<RecentItem> RecentStore::items() const {
+    std::lock_guard<std::mutex> lock(this->mutex);
     return this->entries;
 }
 
@@ -52,14 +62,16 @@ void RecentStore::add(const DriveFile& input) {
     std::lock_guard<std::mutex> lock(this->mutex);
 
     for (auto it = this->entries.begin(); it != this->entries.end(); ++it) {
-        if (it->id == file.id && it->providerId == file.providerId &&
-            it->provider == file.provider) {
+        if (it->file.id == file.id &&
+            it->file.providerId == file.providerId &&
+            it->file.provider == file.provider) {
             this->entries.erase(it);
             break;
         }
     }
 
-    this->entries.insert(this->entries.begin(), file);
+    this->entries.insert(this->entries.begin(),
+                         RecentItem{std::move(file), (int64_t)time(nullptr)});
     if (this->entries.size() > kMaxEntries)
         this->entries.resize(kMaxEntries);
 
@@ -70,10 +82,10 @@ void RecentStore::remove(const DriveFile& file) {
     std::lock_guard<std::mutex> lock(this->mutex);
     for (auto it = this->entries.begin(); it != this->entries.end(); ++it) {
         const bool sameDrive =
-            it->providerId.empty() || file.providerId.empty()
-                ? it->provider == file.provider
-                : it->providerId == file.providerId;
-        if (it->id == file.id && sameDrive) {
+            it->file.providerId.empty() || file.providerId.empty()
+                ? it->file.provider == file.provider
+                : it->file.providerId == file.providerId;
+        if (it->file.id == file.id && sameDrive) {
             this->entries.erase(it);
             this->save();
             return;
@@ -112,6 +124,18 @@ void RecentStore::load() {
         file.updatedAt = item.value("modified", (int64_t)0);
         file.thumb = item.value("thumb", "");
         file.parentId = item.value("parent", "");
+        file.parentName = item.value("parent_name", std::string());
+        // Older records only stored the parent path; derive the folder name so
+        // the home wall can scrape a poster for generic names like "47.mp4".
+        if (file.parentName.empty() && !file.parentId.empty() &&
+            file.parentId[0] == '/') {
+            std::string path = file.parentId;
+            while (path.size() > 1 && path.back() == '/') path.pop_back();
+            const size_t slash = path.find_last_of('/');
+            file.parentName =
+                slash == std::string::npos ? path : path.substr(slash + 1);
+            if (file.parentName == "/") file.parentName.clear();
+        }
         file.providerId = item.value("provider_id", "");
         file.provider = item.value("provider", "");
         file.isDir = false;
@@ -124,7 +148,13 @@ void RecentStore::load() {
                 file.provider = provider->name();
             }
         }
-        this->entries.push_back(std::move(file));
+        // Entries written before "opened_at" existed only carry the file's
+        // modification time in milliseconds. Everything on the timeline is
+        // compared in seconds, so normalise file values. A missing timestamp
+        // stays 0 so the caller can fall back to the stored order.
+        int64_t openedAt = item.value("opened_at", (int64_t)0);
+        if (openedAt > 100000000000LL) openedAt /= 1000;
+        this->entries.push_back(RecentItem{std::move(file), openedAt});
     }
 }
 
@@ -132,7 +162,8 @@ void RecentStore::save() const {
     nxkit::ensureDataDirectory();
 
     nlohmann::json root = nlohmann::json::array();
-    for (const auto& file : this->entries) {
+    for (const RecentItem& item : this->entries) {
+        const DriveFile& file = item.file;
         root.push_back({{"id", file.id},
                         {"name", file.name},
                         {"size", file.size},
@@ -140,7 +171,9 @@ void RecentStore::save() const {
                         {"thumb", file.thumb},
                         {"provider_id", file.providerId},
                         {"provider", file.provider},
-                        {"parent", file.parentId}});
+                        {"parent", file.parentId},
+                        {"parent_name", file.parentName},
+                        {"opened_at", item.openedAt}});
     }
 
     std::ofstream output(nxkit::dataPath(kFileName), std::ios::trunc);
