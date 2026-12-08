@@ -206,15 +206,22 @@ void focusDownloadsTab() {
     // Moves the cursor onto the tab button; the focus event is what swaps the
     // page underneath, so the new content is only there once this returns.
     gTabs->focusTab(kDownloadsTabIndex);
-    // Then hand the stick to the list itself. Popping the folder picker right
-    // after the download starts restores the cursor to the folder it came from,
-    // which left the transfers page open with the selection still up in the
-    // file grid; deferring one frame puts us after that restore.
-    brls::sync([] {
+    // The folder picker that started the transfer is popped right after its
+    // callback. Its pop restores the old grid's focus, so wait until the tab
+    // frame is the top activity again before handing the stick to the list.
+    auto tries = std::make_shared<int>(0);
+    auto focus = std::make_shared<std::function<void()>>();
+    *focus = [tries, focus] {
         if (!gTabs) return;
+        auto stack = brls::Application::getActivitiesStack();
+        if (stack.empty() || stack.back() != gTabs->getParentActivity()) {
+            if ((*tries)++ < 40) brls::sync(*focus);
+            return;
+        }
         if (auto* page = dynamic_cast<DownloadPage*>(gTabs->getActiveTab()))
             page->focusFirstRow();
-    });
+    };
+    brls::sync(*focus);
 }
 
 void refreshProviderBadge() {

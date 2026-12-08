@@ -19,6 +19,13 @@ endif()
 
 project(nsp_forwarder)
 
+# Reuse a forwarder NSP that was built by CI (or an earlier run). hacbrewpack is
+# a Linux x86_64 binary, so local macOS builds cannot regenerate it.
+if (EXISTS "${CMAKE_SOURCE_DIR}/resources/nsp_forwarder.nsp")
+    add_custom_target(nsp_forwarder.nsp)
+    return()
+endif()
+
 # 0101-0104 已被 Switch小程序/应用商店 等项目占用，AnyCloud 使用独立段避免冲突。
 set(FORWARDER_TITLEID "010FF000FFFF01A0")
 set(FORWARDER_NAME "AnyCloud")

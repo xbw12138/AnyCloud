@@ -615,8 +615,10 @@ void LocalDirPage::confirm() {
     if (this->currentDirectory.empty()) return;
     auto callback = this->onPick;
     std::string directory = this->currentDirectory;
-    if (callback) callback(directory);
+    // Leave the picker before the callback switches tabs: the pop restores the
+    // old grid's focus, which used to steal the stick from the transfer page.
     brls::Application::popActivity();
+    if (callback) callback(directory);
 }
 
 }  // namespace cloud

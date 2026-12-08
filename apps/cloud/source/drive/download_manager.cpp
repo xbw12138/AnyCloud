@@ -462,6 +462,10 @@ struct RangeContext {
     uint64_t accepted = 0;
     std::string pending;
     std::string error;
+    /// Last HTTP status seen for this request (redirects overwrite it).
+    long status = 0;
+    /// First bytes of a non-2xx body, kept for the log instead of the card.
+    std::string errorBody;
     uint64_t total = 0;
     std::atomic<uint64_t>* received = nullptr;
     std::atomic<bool>* abort = nullptr;
@@ -498,12 +502,34 @@ bool flushRange(RangeContext* ctx) {
     return true;
 }
 
+size_t rangeHeader(char* buffer, size_t size, size_t nmemb, void* userdata) {
+    auto* ctx = static_cast<RangeContext*>(userdata);
+    size_t bytes = size * nmemb;
+    std::string line(buffer, bytes);
+    if (line.rfind("HTTP/", 0) == 0) {
+        size_t space = line.find(' ');
+        if (space != std::string::npos)
+            ctx->status = strtol(line.c_str() + space + 1, nullptr, 10);
+    }
+    return bytes;
+}
+
 size_t rangeWrite(char* data, size_t size, size_t nmemb, void* userdata) {
     auto* ctx = static_cast<RangeContext*>(userdata);
     size_t bytes = size * nmemb;
     if (ctx->abort->load() || (*ctx->cancelled)()) {
         ctx->abort->store(true);
         return 0;
+    }
+    // A 4xx/5xx body is a short error document, not file data. Keep a prefix
+    // for the log and never write it at the requested file offset: doing so
+    // made a refused request look like slow progress and corrupted the part.
+    if (ctx->status != 0 && ctx->status != 200 && ctx->status != 206) {
+        if (ctx->errorBody.size() < 200) {
+            size_t take = std::min(bytes, (size_t)200 - ctx->errorBody.size());
+            ctx->errorBody.append(data, take);
+        }
+        return bytes;
     }
     // A body larger than the requested range means the server ignored Range
     // and is sending the whole file; stop before writing it at a wrong offset.
@@ -578,6 +604,15 @@ size_t rangeDiscard(char*, size_t size, size_t nmemb, void*) {
     return size * nmemb;
 }
 
+/// Host part of a url, safe to write to a log: the signed query is dropped.
+std::string urlHost(const std::string& url) {
+    const size_t scheme = url.find("://");
+    const size_t start = scheme == std::string::npos ? 0 : scheme + 3;
+    size_t end = url.find_first_of("/?#", start);
+    if (end == std::string::npos) end = url.size();
+    return url.substr(start, end - start);
+}
+
 /// One byte range request: returns empty on success, else a short reason.
 /// `stored` receives the bytes this call managed to put on the card, also when
 /// it fails part way, so the caller can retry only the remainder.
@@ -618,6 +653,8 @@ std::string runRange(const std::string& url, const std::string& headerBlock,
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 10L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 20L);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, rangeHeader);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &ctx);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, rangeWrite);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
@@ -628,9 +665,23 @@ std::string runRange(const std::string& url, const std::string& headerBlock,
     CURLcode rc = curl_easy_perform(curl);
     long status = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+    char* effective = nullptr;
+    curl_easy_getinfo(curl, CURLINFO_EFFECTIVE_URL, &effective);
+    const std::string effectiveUrl = effective ? std::string(effective) : url;
     curl_slist_free_all(list);
     curl_easy_cleanup(curl);
 
+    // Report a refused request as such before looking at the stored byte
+    // count: the 4xx body was deliberately not written to the card.
+    const long http = status ? status : ctx.status;
+    if (http != 0 && http != 200 && http != 206) {
+        std::string body = ctx.errorBody;
+        for (char& c : body)
+            if (c == '\n' || c == '\r') c = ' ';
+        return "range http " + std::to_string(http) +
+               " host=" + urlHost(effectiveUrl) +
+               " body=" + body.substr(0, 160);
+    }
     bool complete = flushRange(&ctx) && ctx.flushed == length;
     if (stored) *stored = ctx.flushed;
     if (!complete)
@@ -676,15 +727,6 @@ bool probeRanges(const std::string& url, const std::string& headerBlock,
 
 namespace {
 
-/// Host part of a url, safe to write to a log: the signed query is dropped.
-std::string urlHost(const std::string& url) {
-    const size_t scheme = url.find("://");
-    const size_t start = scheme == std::string::npos ? 0 : scheme + 3;
-    size_t end = url.find_first_of("/?#", start);
-    if (end == std::string::npos) end = url.size();
-    return url.substr(start, end - start);
-}
-
 /// Transfers pick their path silently; the decisions are mirrored into a small
 /// log so a report about speed or restarts can be traced to one of them.
 void downloadLog(const std::string& line) {
@@ -721,16 +763,40 @@ RangeResult downloadRanges(
     const std::string& url, const std::string& headerBlock,
     const std::string& path,
     const std::function<void(uint64_t, uint64_t)>& report,
-    const std::function<bool()>& cancelled, int connections) {
+    const std::function<bool()>& cancelled, int connections,
+    uint64_t knownTotal = 0) {
     RangeResult result;
     if (connections < 1) connections = 1;
     uint64_t total = 0;
-    const bool ranged = probeRanges(url, headerBlock, &total);
+    const bool baidu = isBaiduHost(url);
+    bool ranged;
+    if (baidu && knownTotal > 0) {
+        // The player's one-byte probe can be refused by a CDN node while the
+        // bounded range requests themselves still work. When the size is
+        // already known from the directory listing, trust it and skip the
+        // probe for Baidu links.
+        total = knownTotal;
+        ranged = true;
+        downloadLog("range-trust host=" + urlHost(url) + " total=" +
+                    std::to_string(total) + " (probe skipped)");
+        downloadLog("range-headers host=" + urlHost(url) + " hdrLen=" +
+                    std::to_string(headerBlock.size()) + " cookie=" +
+                    (headerBlock.find("Cookie:") != std::string::npos ? "1"
+                                                                     : "0"));
+    } else {
+        ranged = probeRanges(url, headerBlock, &total);
+        if (!ranged) {
+            downloadLog("probe-detail host=" + urlHost(url) + " total=" +
+                        std::to_string(total) + " cookie=" +
+                        (headerBlock.find("Cookie:") != std::string::npos ? "1"
+                                                                         : "0") +
+                        " hdrLen=" + std::to_string(headerBlock.size()));
+        }
+    }
     // Baidu's PCS CDN rejects the open-ended GET used by the single-stream
     // fallback with 403, but answers bounded Range requests. Keep those links
     // on the range engine even below the size that justifies four connections;
     // every other drive keeps the old threshold and the plain fallback.
-    const bool baidu = isBaiduHost(url);
     if (!ranged || total == 0 || (total < kRangeMinTotal && !baidu)) {
         downloadLog("probe-failed host=" + urlHost(url) +
                     " total=" + std::to_string(total));
@@ -756,6 +822,22 @@ RangeResult downloadRanges(
             fileSize(part) == total) {
             segments = info.segments;
             resuming = true;
+        }
+    }
+    if (resuming) {
+        FILE* head = fopen(part.c_str(), "rb");
+        if (head) {
+            char text[160] = {};
+            size_t n = fread(text, 1, sizeof(text) - 1, head);
+            fclose(head);
+            const std::string prefix(text, n);
+            if (prefix.find("error_code") != std::string::npos ||
+                prefix.find("user is not authorized") != std::string::npos) {
+                // An older build wrote a CDN error page at offset 0 and
+                // recorded it as progress; those bytes are not file data.
+                resuming = false;
+                segments.assign((size_t)connections, 0);
+            }
         }
     }
     downloadLog("range host=" + urlHost(url) + " total=" +
@@ -1312,7 +1394,7 @@ void DownloadManager::launch(const std::shared_ptr<TaskState>& state) {
                         ranges = downloadRanges(
                             url, headers, dest, report,
                             [state] { return state->cancelled.load(); },
-                            connections);
+                            connections, state->file.size);
                         if (!ranges.attempted || ranges.ok) break;
                         if (state->cancelled.load() || ranges.stored == 0) break;
                         std::this_thread::sleep_for(

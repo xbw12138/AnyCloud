@@ -222,24 +222,10 @@ void BaiduDrive::ensureBdstoken(
 }
 
 void BaiduDrive::mergeResponseCookies(const nxkit::HttpResult& result) {
-    if (result.cookies.empty()) return;
-    // A cleared cookie arrives with an empty value; writing that into the jar
-    // would wipe a session that is still valid.
-    std::map<std::string, std::string> fresh;
-    for (const auto& cookie : result.cookies) {
-        if (cookie.second.empty() || cookie.second == "deleted") continue;
-        fresh[cookie.first] = cookie.second;
-    }
-    if (fresh.empty()) return;
-
-    std::string merged;
-    {
-        std::lock_guard<std::mutex> lock(cookieMutex);
-        merged = nxkit::mergeCookies(http.cookie(), fresh);
-        if (merged == http.cookie()) return;
-        http.setCookie(merged);
-    }
-    nxkit::AuthStore::instance().set("cloud.baidu.cookie", merged);
+    // The QR-login cookie is the one PCS dlinks accept. A Set-Cookie from an
+    // API call can replace it with a value the API tolerates but
+    // d.pcs.baidu.com rejects (31326), so keep the login cookie unchanged.
+    (void)result;
 }
 
 std::string BaiduDrive::playbackHeaders() const {
@@ -256,6 +242,8 @@ std::string BaiduDrive::playbackHeaders() const {
     std::string headers = "Referer: https://pan.baidu.com/\r\nUser-Agent: " +
                           std::string(kWebUA) + "\r\n";
     if (!jar.empty()) headers += "Cookie: " + jar + "\r\n";
+    driveLog("baidu: playbackHeaders cookieLen=" + std::to_string(jar.size()) +
+             " md5=" + crypto::md5Hex(jar));
     return headers;
 }
 
@@ -603,7 +591,16 @@ void BaiduDrive::downloadInfo(
                        const std::string&)> callback) {
     ensureUid([this, fileId, callback](bool ok, const std::string& error) {
         if (!ok) return callback("", "", error);
-        this->requestDownloadUrl(fileId, callback);
+        this->requestDownloadUrl(
+            fileId, [this, callback](const std::string& url,
+                                     const std::string&, const std::string& err) {
+                if (url.empty()) return callback("", "", err);
+                // Large and video dlinks answer 403 (31326) to the browser
+                // identity but accept the netdisk one, so downloads to disk
+                // always use downloadHeaders(). Playback keeps the browser
+                // identity from requestDownloadUrl().
+                callback(url, this->downloadHeaders(), err);
+            });
     });
 }
 

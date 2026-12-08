@@ -10,6 +10,7 @@ BASE_URL="https://github.com/xfangfang/wiliwili/releases/download/v0.1.0/"
 PKGS=(
     "switch-ffmpeg-7.1-1-any.pkg.tar.zst"
     "switch-libmpv-0.36.0-3-any.pkg.tar.zst"
+    "hacBrewPack-3.05-1-any.pkg.tar.zst"
 )
 for PKG in "${PKGS[@]}"; do
     [ -f "${PKG}" ] || curl -L --fail -O "${BASE_URL}${PKG}"
@@ -22,5 +23,5 @@ dkp-pacman -S --needed --noconfirm \
     switch-libwebp switch-libarchive switch-curl switch-zlib \
     switch-libjpeg-turbo switch-libpng switch-freetype switch-harfbuzz switch-bzip2 || true
 
-cmake -S . -B build_switch -DPLATFORM_SWITCH=ON -DPYTHON_EXECUTABLE=/usr/bin/python3
+cmake -S . -B build_switch -DPLATFORM_SWITCH=ON -DBUILTIN_NSP=ON -DPYTHON_EXECUTABLE=/usr/bin/python3
 cmake --build build_switch --target cloud.nro -j"$(nproc)"

@@ -41,7 +41,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           cp build_switch/apps/cloud/cloud.nro cloud.nro
-          git add -f cloud.nro
+          git add -f cloud.nro resources/nsp_forwarder.nsp
           git commit -m "ci: add cloud.nro [skip ci]"
           git push
 
