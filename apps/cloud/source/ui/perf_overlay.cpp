@@ -22,15 +22,17 @@
 
 #include "nxkit/config.hpp"
 
-namespace cloud {
-
-namespace {
-
 #ifdef __SWITCH__
 // Set once while libnx loads the NRO; their difference is the heap ceiling.
+// Keep these at global scope: GCC 15 mangles extern "C" variables declared
+// inside an anonymous namespace, which breaks the link against libnx.
 extern "C" char* fake_heap_start;
 extern "C" char* fake_heap_end;
 #endif
+
+namespace cloud {
+
+namespace {
 
 bool gEnabled = false;
 bool gInitialized = false;

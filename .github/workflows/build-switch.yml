@@ -35,6 +35,16 @@ jobs:
           git commit -m "ci: build log [skip ci]"
           git push
 
+      - name: Commit NRO on success
+        if: success()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          cp build_switch/apps/cloud/cloud.nro cloud.nro
+          git add -f cloud.nro
+          git commit -m "ci: add cloud.nro [skip ci]"
+          git push
+
       - name: Upload NRO
         uses: actions/upload-artifact@v6
         with:

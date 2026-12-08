@@ -27,17 +27,19 @@
 #include <malloc.h>
 #endif
 
-namespace cloud {
-
-namespace {
-
 #ifdef __SWITCH__
 // libnx fills these in while loading the NRO; their difference is the real
 // heap ceiling, which is more useful than mallinfo's arena while diagnosing
 // an out-of-memory read failure.
+// Keep these at global scope: GCC 15 mangles extern "C" variables declared
+// inside an anonymous namespace, which breaks the link against libnx.
 extern "C" char* fake_heap_start;
 extern "C" char* fake_heap_end;
 #endif
+
+namespace cloud {
+
+namespace {
 
 constexpr int kFirstPort = 19080;
 constexpr int kPortTries = 12;
