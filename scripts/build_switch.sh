@@ -1,0 +1,26 @@
+#!/bin/bash
+# Switch 版构建脚本：在 devkitpro/devkita64 容器内执行。
+# mpv/ffmpeg 使用 GitHub Release 上的预编译包，避免依赖被 Cloudflare 拦截的在线仓库。
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+git config --global --add safe.directory "$(pwd)"
+
+BASE_URL="https://github.com/xfangfang/wiliwili/releases/download/v0.1.0/"
+PKGS=(
+    "switch-ffmpeg-7.1-1-any.pkg.tar.zst"
+    "switch-libmpv-0.36.0-3-any.pkg.tar.zst"
+)
+for PKG in "${PKGS[@]}"; do
+    [ -f "${PKG}" ] || curl -L --fail -O "${BASE_URL}${PKG}"
+    dkp-pacman -U --noconfirm "${PKG}"
+done
+
+# 可选依赖：装不上就降级（PDF 渲染、夸克封面不可用），不影响 NRO 产出。
+dkp-pacman -S --needed --noconfirm switch-mupdf switch-mupdf-third || true
+dkp-pacman -S --needed --noconfirm \
+    switch-libwebp switch-libarchive switch-curl switch-zlib \
+    switch-libjpeg-turbo switch-libpng switch-freetype switch-harfbuzz switch-bzip2 || true
+
+cmake -S . -B build_switch -DPLATFORM_SWITCH=ON -DPYTHON_EXECUTABLE=/usr/bin/python3
+cmake --build build_switch --target cloud.nro -j"$(nproc)"

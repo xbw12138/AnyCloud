@@ -1,0 +1,26 @@
+name: build-switch
+
+on:
+  push:
+    branches: [ci/switch-build]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Build NRO
+        run: |
+          docker run --rm -v "$PWD":/data devkitpro/devkita64:20251117 \
+            bash -c "/data/scripts/build_switch.sh"
+
+      - name: Upload NRO
+        uses: actions/upload-artifact@v6
+        with:
+          name: cloud-nro
+          path: build_switch/apps/cloud/cloud.nro

@@ -17,6 +17,7 @@
 #include <cerrno>
 #include <deque>
 #include <fstream>
+#include <iterator>
 #include <mutex>
 #include <sys/stat.h>
 #include <thread>
@@ -399,6 +400,9 @@ bool commitPart(const std::string& dest) {
 // sequential 1 MiB writes per connection.
 constexpr int kRangeConnections = 4;
 constexpr uint64_t kRangeMinTotal = 32ull * 1024 * 1024;
+/// Baidu's PCS CDN only answers bounded ranges of up to 4 MiB per request;
+/// larger ranges are not served. Other drives take whole segments at once.
+constexpr uint64_t kBaiduRangeMax = 4ull * 1024 * 1024;
 constexpr size_t kRangeChunkSize = 1024 * 1024;
 /// Retries per connection, each one asking only for the bytes still missing.
 constexpr int kSegmentAttempts = 4;
@@ -691,6 +695,14 @@ void downloadLog(const std::string& line) {
     fclose(file);
 }
 
+/// Baidu's direct links are served by its PCS CDN. Keep this check in one
+/// place: the download path treats these hosts differently from every other
+/// drive.
+bool isBaiduHost(const std::string& url) {
+    return url.find("baidupcs.com") != std::string::npos ||
+           url.find("pcs.baidu.com") != std::string::npos;
+}
+
 /// Drives whose CDN links reliably answer byte ranges with several parallel
 /// connections. Every other host is still probed at run time and served by a
 /// single ranged connection, which keeps resume working there too.
@@ -699,10 +711,7 @@ int preferredConnections(const std::string& url) {
     // another concurrent smb2_init_context(): libsmb2's allocator is global and
     // not thread safe, and four parallel streams corrupted the heap within ten
     // seconds of playback. SMB therefore stays on one connection.
-    if (url.find("quark.cn") != std::string::npos ||
-        url.find("baidupcs.com") != std::string::npos ||
-        url.find("pcs.baidu.com") != std::string::npos)
-        return 4;
+    if (url.find("quark.cn") != std::string::npos || isBaiduHost(url)) return 4;
     return 1;
 }
 
@@ -716,11 +725,24 @@ RangeResult downloadRanges(
     RangeResult result;
     if (connections < 1) connections = 1;
     uint64_t total = 0;
-    if (!probeRanges(url, headerBlock, &total) || total < kRangeMinTotal) {
+    const bool ranged = probeRanges(url, headerBlock, &total);
+    // Baidu's PCS CDN rejects the open-ended GET used by the single-stream
+    // fallback with 403, but answers bounded Range requests. Keep those links
+    // on the range engine even below the size that justifies four connections;
+    // every other drive keeps the old threshold and the plain fallback.
+    const bool baidu = isBaiduHost(url);
+    if (!ranged || total == 0 || (total < kRangeMinTotal && !baidu)) {
         downloadLog("probe-failed host=" + urlHost(url) +
                     " total=" + std::to_string(total));
         return result;  // caller falls back to one stream
     }
+    if (total < kRangeMinTotal)
+        downloadLog("range-small host=" + urlHost(url) + " total=" +
+                    std::to_string(total) + " using bounded ranges");
+    // A small Baidu file used to be one sequential request. Keep it on a single
+    // connection so the CDN does not see four parallel range requests for a
+    // 10 MB file; the 4 MiB cap is applied per request below.
+    if (baidu && total < kRangeMinTotal && connections > 1) connections = 1;
 
     const std::string part = partPathFor(path);
     // Resume only when the state and the part file belong together: same
@@ -800,19 +822,27 @@ RangeResult downloadRanges(
             i == connections - 1 ? total - start : chunk;
         threads.emplace_back([&, i, start, length] {
             uint64_t done = std::min(stored[(size_t)i].load(), length);
-            for (int attempt = 0; attempt < kSegmentAttempts && done < length;
-                 attempt++) {
+            // Baidu needs one request per 4 MiB, so a segment larger than that
+            // takes several requests. A successful request therefore only
+            // advances `done`; the retry budget counts failures.
+            const uint64_t cap = baidu ? kBaiduRangeMax : 0;
+            int fails = 0;
+            while (done < length && fails < kSegmentAttempts) {
                 if (abort.load() || cancelled()) return;
                 uint64_t written = 0;
+                uint64_t want = length - done;
+                if (cap && want > cap) want = cap;
                 std::string error =
                     runRange(url, headerBlock, file, &fileMutex, start + done,
-                             length - done, total, &received, &abort, cancelled,
+                             want, total, &received, &abort, cancelled,
                              report, &written, &stored[(size_t)i], done,
                              &persistThrottled);
                 done += written;
                 if (error.empty()) {
-                    errors[(size_t)i].clear();
-                    break;
+                    // This request stored everything it asked for; for a
+                    // capped host there may be another chunk left.
+                    if (done >= length) errors[(size_t)i].clear();
+                    continue;
                 }
                 errors[(size_t)i] = error;
                 downloadLog("seg " + std::to_string(i) + " off=" +
@@ -832,10 +862,11 @@ RangeResult downloadRanges(
                     return;
                 }
                 if (cancelled()) return;
+                fails++;
                 // Back off a little so a flaky CDN gets a fresh connection
                 // instead of a hot retry loop.
                 std::this_thread::sleep_for(
-                    std::chrono::milliseconds(400 * (attempt + 1)));
+                    std::chrono::milliseconds(400 * fails));
             }
             if (done >= length) {
                 errors[(size_t)i].clear();
@@ -1368,6 +1399,35 @@ void DownloadManager::launch(const std::shared_ptr<TaskState>& state) {
                                     failure = "http " +
                                               std::to_string(
                                                   response.status_code);
+                                // Baidu puts the real reason (expire / sign
+                                // error) in a tiny error body. Without it the
+                                // report only says "http 403".
+                                if (isBaiduHost(url)) {
+                                    const std::string part = partPathFor(dest);
+                                    if (fileSize(part) > 0 &&
+                                        fileSize(part) <= 2048) {
+                                        std::ifstream in(part, std::ios::binary);
+                                        std::string body(
+                                            (std::istreambuf_iterator<char>(in)),
+                                            std::istreambuf_iterator<char>());
+                                        for (char& c : body) {
+                                            if (c == '\r' || c == '\n' ||
+                                                c == '\t')
+                                                c = ' ';
+                                        }
+                                        if (body.size() > 200) {
+                                            size_t end = 200;
+                                            while (end > 0 &&
+                                                   ((unsigned char)body[end] &
+                                                    0xC0) == 0x80)
+                                                end--;
+                                            body.resize(end);
+                                        }
+                                        downloadLog("http-error " + failure +
+                                                    " host=" + urlHost(url) +
+                                                    " body=" + body);
+                                    }
+                                }
                             } else {
                                 finished = true;
                             }
