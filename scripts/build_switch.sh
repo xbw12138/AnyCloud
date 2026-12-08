@@ -23,5 +23,7 @@ dkp-pacman -S --needed --noconfirm \
     switch-libwebp switch-libarchive switch-curl switch-zlib \
     switch-libjpeg-turbo switch-libpng switch-freetype switch-harfbuzz switch-bzip2 || true
 
-cmake -S . -B build_switch -DPLATFORM_SWITCH=ON -DBUILTIN_NSP=ON -DPYTHON_EXECUTABLE=/usr/bin/python3
+cmake -S . -B build_switch -DPLATFORM_SWITCH=ON -DBUILTIN_NSP=ON \
+    -DHACBREWPACK_EXE=/opt/devkitpro/tools/bin/hacbrewpack \
+    -DPYTHON_EXECUTABLE=/usr/bin/python3
 cmake --build build_switch --target cloud.nro -j"$(nproc)"
