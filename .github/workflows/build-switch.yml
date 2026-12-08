@@ -5,6 +5,9 @@ on:
     branches: [ci/switch-build]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -16,8 +19,21 @@ jobs:
 
       - name: Build NRO
         run: |
+          set +e
           docker run --rm -v "$PWD":/data devkitpro/devkita64:20251117 \
-            bash -c "/data/scripts/build_switch.sh"
+            bash -x -c "/data/scripts/build_switch.sh" 2>&1 | tee build.log
+          code=${PIPESTATUS[0]}
+          echo "exit_code=$code" >> build.log
+          exit $code
+
+      - name: Commit build log on failure
+        if: failure()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -f build.log
+          git commit -m "ci: build log [skip ci]"
+          git push
 
       - name: Upload NRO
         uses: actions/upload-artifact@v6
