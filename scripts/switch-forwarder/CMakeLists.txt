@@ -78,5 +78,7 @@ add_custom_target(${PROJECT_NAME}.nsp DEPENDS ${PROJECT_NAME}.pfs0
     COMMAND ${NX_NACPTOOL_EXE} --create "${FORWARDER_NAME}" "${FORWARDER_AUTHOR}" "${FORWARDER_VERSION}" "control/control.nacp"
     COMMAND ${CMAKE_COMMAND} -E copy "${FORWARDER_ICON}" "control/icon_AmericanEnglish.dat"
     COMMAND ${HACBREWPACK_EXE} -k "${PROJECT_KEYSET}" --titleid ${FORWARDER_TITLEID} --titlename "${FORWARDER_NAME}" --noromfs --nologo --nostartupuser
-    COMMAND ${CMAKE_COMMAND} -E rename "hacbrewpack_nsp/${FORWARDER_TITLEID}.nsp" "${FORWARDER_OUTPUT}"
+    # hacbrewpack 3.05 输出的 NSP 文件名是全小写，Linux 区分大小写，
+    # 按大写 titleid 重命名会报 No such file or directory。
+    COMMAND ${CMAKE_COMMAND} -E rename "hacbrewpack_nsp/010ff000ffff01a0.nsp" "${FORWARDER_OUTPUT}"
 )
