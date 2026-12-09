@@ -240,6 +240,7 @@ nxkit_add_app(cloud
         source/drive/download_manager.cpp
         source/drive/drive_manager.cpp
         source/drive/drive_provider.cpp
+        source/drive/favorites_store.cpp
         source/drive/listening_store.cpp
         source/drive/music_session.cpp
         source/drive/quark_drive.cpp

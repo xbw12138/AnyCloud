@@ -25,10 +25,12 @@ class CloudEmptyView;
 
 /// Browses a provider's directories. In picker mode only folders are shown
 /// and Y picks the current directory (used by "move to..."). Recent mode
-/// lists media opened from the browser, persisted by RecentStore.
+/// lists media opened from the browser, persisted by RecentStore. Favorites
+/// mode lists the entries starred from the browser, persisted by
+/// FavoritesStore; entering a favorited folder borrows the browse flow.
 class FileListPage : public brls::Box, public BackRequestHandler {
 public:
-    enum class Mode { Browse, Picker, Recent, Albums };
+    enum class Mode { Browse, Picker, Recent, Albums, Favorites };
 
     /// Browse mode: lists the provider root.
     FileListPage();
@@ -88,6 +90,8 @@ private:
     void refreshRecent();
     /// Albums mode: fills the wall from ListeningStore.
     void refreshAlbums();
+    /// Favorites mode: fills the list from FavoritesStore (idle state only).
+    void refreshFavorites();
     void applySort();
     void showSortMenu();
     /// Recent mode: remove the entry or clear the whole list (X / Y).
@@ -100,6 +104,15 @@ private:
     /// Albums mode: remove one album or clear the whole listening history.
     void showAlbumActions(size_t index);
     void confirmClearAlbums();
+    /// Favorites mode: open the starred entry at `index`.
+    void openFavoriteItem(size_t index);
+    /// Favorites mode: resolve the starred folder's drive and browse it.
+    void enterFavoriteFolder(const DriveFile& file);
+    /// Favorites mode: remove the entry or clear the whole list (X).
+    void showFavoriteActions(size_t index);
+    void confirmClearFavorites();
+    /// Stars or unstars `file`, used from the browser's X menu.
+    void toggleFavorite(const DriveFile& file);
     void toggleViewMode();
     void updateBreadcrumb();
     void updateSubtitle();
@@ -159,6 +172,9 @@ private:
     /// Non-empty while the grid shows search matches instead of the folder.
     std::string searchKeyword;
     bool searching = false;
+    /// Favorites mode: true while a starred folder is being browsed with the
+    /// normal flow, false while the starred list itself is shown.
+    bool favBrowsing = false;
 
     int page = 0;
     int total = -1;

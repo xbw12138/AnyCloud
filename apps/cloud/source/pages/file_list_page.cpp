@@ -32,6 +32,7 @@
 #include "cloud/drive/playback_store.hpp"
 #include "cloud/drive/recent_store.hpp"
 #include "cloud/drive/download_manager.hpp"
+#include "cloud/drive/favorites_store.hpp"
 #include "cloud/main_activity.hpp"
 #include "cloud/pages/image_viewer.hpp"
 #include "cloud/pages/comic_reader.hpp"
@@ -1226,7 +1227,10 @@ public:
 
         const std::string provider = providerDisplayName(file);
         this->providerLabel->setText(provider);
-        this->hasProvider = !provider.empty() && !file.isDir;
+        // Directories carry the pill too on the starred list: the entry says
+        // which drive it came from and the browse listing never fills the
+        // fields, so this only lights up locally stored entries.
+        this->hasProvider = !provider.empty();
         bool showPill = !this->listMode && this->hasProvider;
         this->providerPill->setVisibility(showPill
                                               ? brls::Visibility::VISIBLE
@@ -1446,6 +1450,9 @@ public:
 
     FileListPage* page;
     std::vector<DriveFile> files;
+    /// Favorites mode: last rendered list, so re-entering the tab without
+    /// any change does not rebuild the grid and steal the focus.
+    std::string signature;
 };
 
 // -----------------------------------------------------------------------------
@@ -1590,18 +1597,29 @@ void FileListPage::loadThumbnail(
 
 void FileListPage::willAppear(bool resetState) {
     brls::Box::willAppear(resetState);
-    // Recent / album walls are local, refresh them whenever the tab is shown.
-    if (this->mode == Mode::Recent || this->mode == Mode::Albums) {
+    // Recent / album / favorite lists are local, refresh them whenever the
+    // tab is shown.
+    if (this->mode == Mode::Recent || this->mode == Mode::Albums ||
+        (this->mode == Mode::Favorites && !this->favBrowsing)) {
         this->refresh();
         return;
     }
     // Switching the active drive elsewhere leaves this page pointing at the
     // previous provider, so restart at that provider's root.
     auto& manager = DriveManager::instance();
-    if (this->mode == Mode::Browse &&
+    if ((this->mode == Mode::Browse || this->mode == Mode::Favorites) &&
         manager.generation() != this->providerGeneration) {
         this->providerGeneration = manager.generation();
         this->provider = manager.current();
+        // A favorited folder was being browsed: switching drives drops back
+        // to the starred list instead of an unrelated provider's root.
+        if (this->mode == Mode::Favorites && this->favBrowsing) {
+            this->favBrowsing = false;
+            // The folder's files rewrote the grid; drop the signature so the
+            // starred list redraws instead of skipping via the dedup.
+            auto* source = (FileListDataSource*)this->dataSource;
+            if (source) source->signature.clear();
+        }
         this->pathStack.clear();
         this->pathStack.emplace_back(this->provider->rootId(), "");
         if (this->uploadButton)
@@ -2047,6 +2065,12 @@ void FileListPage::refresh() {
         this->refreshAlbums();
         return;
     }
+    // The starred list is local; only a favorited folder currently being
+    // browsed goes through the network flow below.
+    if (this->mode == Mode::Favorites && !this->favBrowsing) {
+        this->refreshFavorites();
+        return;
+    }
     // A normal reload shows the folder itself, not the previous search hits.
     this->searching = false;
     this->searchKeyword.clear();
@@ -2231,8 +2255,71 @@ void FileListPage::refreshAlbums() {
     listLog("ui: album wall refresh n=" + std::to_string(source->albums.size()));
 }
 
+void FileListPage::refreshFavorites() {
+    auto* source = (FileListDataSource*)this->dataSource;
+    if (!source || !this->grid) return;
+
+    // FavoritesStore already keeps entries newest-first; skip the reload
+    // when the tab is re-entered and nothing was starred in between.
+    std::vector<DriveFile> files = FavoritesStore::instance().files();
+    std::string signature;
+    for (const DriveFile& file : files) {
+        signature += file.providerId;
+        signature += ':';
+        signature += file.id;
+        signature += '\n';
+    }
+    const bool unchanged = signature == source->signature;
+    source->signature = signature;
+    source->files = std::move(files);
+
+    if (this->breadcrumb)
+        this->breadcrumb->setText("cloud/tab/favorites"_i18n);
+    if (this->subtitleLabel)
+        this->subtitleLabel->setText(
+            std::to_string(source->files.size()) + " " +
+            "cloud/files/items"_i18n);
+
+    if (!signature.empty() && unchanged &&
+        this->grid->getVisibility() == brls::Visibility::VISIBLE)
+        return;
+
+    if (source->files.empty()) {
+        this->grid->setVisibility(brls::Visibility::GONE);
+        if (!this->emptyView) return;
+        this->emptyView->setVisibility(brls::Visibility::VISIBLE);
+        this->emptyView->setContent(CloudEmptyView::Mode::Empty,
+                                    "cloud/favorites/empty_title"_i18n,
+                                    "cloud/favorites/empty_desc"_i18n);
+        this->emptyView->setAction("", nullptr);
+        if (isFocusWithin(brls::Application::getCurrentFocus(), this->grid)) {
+            if (auto* target = this->emptyView->focusTarget())
+                brls::Application::giveFocus(target);
+        }
+        return;
+    }
+
+    const bool focusWasEmpty = isFocusWithin(
+        brls::Application::getCurrentFocus(), this->emptyView);
+    if (this->emptyView)
+        this->emptyView->setVisibility(brls::Visibility::GONE);
+    this->grid->setVisibility(brls::Visibility::VISIBLE);
+    this->grid->reloadData();
+    if (focusWasEmpty) {
+        auto alive = this->alive;
+        brls::delay(120, [this, alive] {
+            if (!*alive || !this->grid) return;
+            if (brls::View* cell = this->grid->getDefaultFocus())
+                brls::Application::giveFocus(cell);
+        });
+    }
+    listLog("ui: favorites refresh n=" + std::to_string(source->files.size()));
+}
+
 void FileListPage::applySort() {
     if (this->mode == Mode::Recent) return;
+    // The starred list keeps the store's order (newest first).
+    if (this->mode == Mode::Favorites && !this->favBrowsing) return;
     auto* source = (FileListDataSource*)this->dataSource;
     if (this->sortMode == SortMode::Time) {
         // RecentStore already keeps its entries newest-first.
@@ -2255,6 +2342,8 @@ void FileListPage::applySort() {
 
 void FileListPage::showSortMenu() {
     if (this->mode == Mode::Recent) return;
+    // The starred list keeps the store's order (newest first).
+    if (this->mode == Mode::Favorites && !this->favBrowsing) return;
     std::vector<std::string> options = {
         "cloud/files/sort_time"_i18n,
         "cloud/files/sort_name"_i18n,
@@ -2275,6 +2364,8 @@ void FileListPage::showSortMenu() {
 
 void FileListPage::toggleViewMode() {
     if (this->mode == Mode::Recent) return;
+    // The starred list keeps the store's order (newest first).
+    if (this->mode == Mode::Favorites && !this->favBrowsing) return;
     this->listMode = !this->listMode;
     if (this->viewToggle)
         this->viewToggle->setText(this->listMode ? kIconViewGrid
@@ -2397,6 +2488,8 @@ void FileListPage::exitSearch() {
 
 void FileListPage::loadNextPage() {
     if (this->mode == Mode::Recent || this->mode == Mode::Albums) return;
+    // The starred list never pages; a favorited folder being browsed does.
+    if (this->mode == Mode::Favorites && !this->favBrowsing) return;
     if (this->loading) return;
     // A short previous page means the folder ended there. Without this the
     // grid would keep asking for the next page on folders whose provider does
@@ -2560,6 +2653,21 @@ bool FileListPage::goUp() {
         this->exitSearch();
         return true;
     }
+    // B inside the favorited folder itself goes back to the starred list,
+    // not to the drive's root listing.
+    if (this->mode == Mode::Favorites && this->favBrowsing &&
+        this->pathStack.size() <= 2) {
+        this->favBrowsing = false;
+        this->pathStack.clear();
+        // The browse flow rewrote the grid with the folder's files; the
+        // starred list did not change, so the signature dedup would skip the
+        // redraw and leave the folder on screen ("cannot go back").
+        auto* source = (FileListDataSource*)this->dataSource;
+        if (source) source->signature.clear();
+        listLog("list: leave favorited folder");
+        this->refresh();
+        return true;
+    }
     if (this->pathStack.size() <= 1) return false;  // let the activity pop
     listLog("list: go up depth=" + std::to_string(this->pathStack.size()));
     this->pathStack.pop_back();
@@ -2619,6 +2727,128 @@ void FileListPage::openRecentTimelineItem(size_t index) {
     }
 }
 
+void FileListPage::openFavoriteItem(size_t index) {
+    auto* source = (FileListDataSource*)this->dataSource;
+    if (!source || index >= source->files.size()) return;
+    const DriveFile file = source->files[index];
+
+    if (file.isDir) {
+        this->enterFavoriteFolder(file);
+        return;
+    }
+
+    // Starred entries can belong to any drive; open them with the provider
+    // they actually came from.
+    std::shared_ptr<DriveProvider> drive;
+    if (!file.providerId.empty())
+        drive = DriveManager::instance().find(file.providerId);
+    if (!drive) drive = this->provider;
+    if (!drive) {
+        brls::Application::notify("cloud/recent/provider_missing"_i18n);
+        return;
+    }
+    // Ids are only unique inside one drive, so the playlist must not mix
+    // them. The starred list keeps other drives' entries on screen but never
+    // in the queue.
+    auto sameDrive = [&file](const DriveFile& candidate) {
+        return candidate.providerId == file.providerId;
+    };
+    // Follow the entry's drive once the player is up, so switching cannot
+    // invalidate it.
+    auto activateDrive = [this, &drive] {
+        auto current = DriveManager::instance().current();
+        if (!current || current->id() != drive->id()) {
+            DriveManager::instance().setCurrent(drive->id());
+            refreshProviderBadge();
+        }
+    };
+
+    switch (file.mediaKind()) {
+        case MediaKind::Video: {
+            std::vector<DriveFile> playlist;
+            size_t start = 0;
+            for (const DriveFile& candidate : source->files) {
+                if (candidate.mediaKind() != MediaKind::Video) continue;
+                if (!sameDrive(candidate)) continue;
+                if (candidate.id == file.id) start = playlist.size();
+                playlist.push_back(candidate);
+            }
+            if (playlist.empty()) {
+                playlist.push_back(file);
+                start = 0;
+            } else {
+                const PlaylistOrder order =
+                    orderPlaylist(playlist, playlist[start].id);
+                start = order.index;
+                logPlaylistOrder("file_list", playlist, order.episodes);
+            }
+            brls::Application::pushActivity(new brls::Activity(
+                new PlayerPage(drive, std::move(playlist), start, false)));
+            activateDrive();
+            break;
+        }
+        case MediaKind::Audio: {
+            std::vector<DriveFile> playlist;
+            size_t start = 0;
+            for (const DriveFile& candidate : source->files) {
+                if (candidate.mediaKind() != MediaKind::Audio) continue;
+                if (!sameDrive(candidate)) continue;
+                if (candidate.id == file.id) start = playlist.size();
+                playlist.push_back(candidate);
+            }
+            if (playlist.empty()) {
+                playlist.push_back(file);
+                start = 0;
+            }
+            brls::Application::pushActivity(new brls::Activity(
+                new PlayerPage(drive, std::move(playlist), start, true)));
+            activateDrive();
+            break;
+        }
+        case MediaKind::Image: {
+            std::vector<DriveFile> images;
+            size_t start = 0;
+            for (const DriveFile& candidate : source->files) {
+                if (candidate.mediaKind() != MediaKind::Image) continue;
+                if (!sameDrive(candidate)) continue;
+                if (candidate.id == file.id) start = images.size();
+                images.push_back(candidate);
+            }
+            if (images.empty()) {
+                images.push_back(file);
+                start = 0;
+            }
+            brls::Application::pushActivity(
+                new brls::Activity(new ImageViewer(drive, std::move(images),
+                                                   start)));
+            activateDrive();
+            break;
+        }
+        default:
+            brls::Application::notify("cloud/files/unsupported"_i18n);
+            break;
+    }
+}
+
+void FileListPage::enterFavoriteFolder(const DriveFile& file) {
+    // Starred folders can belong to any drive; browse them with the provider
+    // they actually came from.
+    std::shared_ptr<DriveProvider> drive;
+    if (!file.providerId.empty())
+        drive = DriveManager::instance().find(file.providerId);
+    if (!drive) drive = this->provider;
+    if (!drive) {
+        brls::Application::notify("cloud/recent/provider_missing"_i18n);
+        return;
+    }
+    this->provider = drive;
+    this->providerGeneration = DriveManager::instance().generation();
+    this->pathStack.clear();
+    this->pathStack.emplace_back(drive->rootId(), "");
+    this->favBrowsing = true;
+    this->enterFolder(file.id, file.name);
+}
+
 void FileListPage::openItem(size_t index) {
     if (this->mode == Mode::Recent) {
         this->openRecentTimelineItem(index);
@@ -2626,6 +2856,10 @@ void FileListPage::openItem(size_t index) {
     }
     if (this->mode == Mode::Albums) {
         this->openAlbum(index);
+        return;
+    }
+    if (this->mode == Mode::Favorites && !this->favBrowsing) {
+        this->openFavoriteItem(index);
         return;
     }
     auto* source = (FileListDataSource*)this->dataSource;
@@ -2822,8 +3056,12 @@ void FileListPage::showItemActions(size_t index) {
         this->showAlbumActions(index);
         return;
     }
-    if (this->mode != Mode::Browse) return;
-    if (this->mode == Mode::Picker) return;
+    // The starred list itself only offers removing entries.
+    if (this->mode == Mode::Favorites && !this->favBrowsing) {
+        this->showFavoriteActions(index);
+        return;
+    }
+    if (this->mode != Mode::Browse && this->mode != Mode::Favorites) return;
     auto* source = (FileListDataSource*)this->dataSource;
     if (index >= source->files.size()) return;
     DriveFile file = source->files[index];
@@ -2834,6 +3072,11 @@ void FileListPage::showItemActions(size_t index) {
         "cloud/files/action/move"_i18n,
     };
     if (!file.isDir) options.push_back("cloud/download/action"_i18n);
+    // Star / unstar sits at the end; its index moves with the download entry.
+    const bool starred = FavoritesStore::instance().contains(file);
+    options.push_back(starred ? "cloud/files/action/unfavorite"_i18n
+                               : "cloud/files/action/favorite"_i18n);
+    const int favoriteIndex = (int)options.size() - 1;
     // Dropdown runs the selection callback *before* popping its own activity,
     // so anything opened from it (the delete dialog, the IME) would be popped
     // right after. Defer the action to the dismiss callback, which runs once
@@ -2842,7 +3085,11 @@ void FileListPage::showItemActions(size_t index) {
     brls::Dropdown* dropdown = new brls::Dropdown(
         file.name, options,
         [choice](int selected) { *choice = selected; }, 0,
-        [this, file, choice](int) {
+        [this, file, choice, favoriteIndex](int) {
+            if (*choice == favoriteIndex) {
+                this->toggleFavorite(file);
+                return;
+            }
             switch (*choice) {
                 case 0: this->promptRename(file); break;
                 case 1: this->confirmDelete(file); break;
@@ -2892,6 +3139,57 @@ void FileListPage::confirmClearRecent() {
     });
     dialog->setCancelable(true);
     dialog->open();
+}
+
+void FileListPage::showFavoriteActions(size_t index) {
+    auto* source = (FileListDataSource*)this->dataSource;
+    if (!source || index >= source->files.size()) return;
+    const DriveFile file = source->files[index];
+
+    std::vector<std::string> options = {"cloud/favorites/remove"_i18n,
+                                        "cloud/favorites/clear"_i18n};
+    auto choice = std::make_shared<int>(-1);
+    brls::Dropdown* dropdown = new brls::Dropdown(
+        file.name, options, [choice](int selected) { *choice = selected; }, 0,
+        // Deferred like the browser menu: the dropdown pops itself before a
+        // confirmation dialog would open.
+        [this, file, choice](int) {
+            if (*choice == 0) {
+                FavoritesStore::instance().remove(file);
+                this->refreshFavorites();
+                brls::Application::notify("cloud/favorites/removed"_i18n);
+            } else if (*choice == 1) {
+                this->confirmClearFavorites();
+            }
+        });
+    brls::Application::pushActivity(new brls::Activity(dropdown));
+}
+
+void FileListPage::confirmClearFavorites() {
+    if (this->mode != Mode::Favorites) return;
+    if (FavoritesStore::instance().files().empty()) return;
+
+    auto* dialog = new brls::Dialog("cloud/favorites/clear_confirm"_i18n);
+    dialog->addButton("cloud/files/action/cancel"_i18n, [] {});
+    dialog->addButton("cloud/favorites/clear"_i18n, [this] {
+        FavoritesStore::instance().clear();
+        this->refreshFavorites();
+        brls::Application::notify("cloud/favorites/cleared"_i18n);
+    });
+    dialog->setCancelable(true);
+    dialog->open();
+}
+
+void FileListPage::toggleFavorite(const DriveFile& file) {
+    if (FavoritesStore::instance().contains(file)) {
+        FavoritesStore::instance().remove(file);
+        brls::Application::notify("cloud/files/action/unfavorited"_i18n);
+        // The starred list may be showing behind the browser activity; refresh
+        // happens on willAppear anyway, the tab poll handles the visibility.
+        return;
+    }
+    FavoritesStore::instance().add(file);
+    brls::Application::notify("cloud/files/action/favorited"_i18n);
 }
 
 void FileListPage::promptMakeDir() {

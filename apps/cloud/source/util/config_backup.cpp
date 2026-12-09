@@ -20,6 +20,7 @@
 
 #include "cloud/drive/playback_store.hpp"
 #include "cloud/drive/recent_store.hpp"
+#include "cloud/drive/favorites_store.hpp"
 #include "cloud/util/zip_extract.hpp"
 #include "nxkit/config.hpp"
 #include "nxkit/paths.hpp"
@@ -28,7 +29,8 @@ namespace cloud {
 
 namespace {
 
-const char* const kFiles[] = {"config.json", "positions.json", "recent.json"};
+const char* const kFiles[] = {"config.json", "positions.json", "recent.json",
+                              "favorites.json"};
 
 bool fileExists(const std::string& path) {
     struct stat st {};
@@ -289,6 +291,7 @@ ConfigBackupResult importConfigBackup(const std::string& zipPath) {
     nxkit::Config::instance().load();
     PlaybackStore::instance().reload();
     RecentStore::instance().reload();
+    FavoritesStore::instance().reload();
     result.ok = true;
     return result;
 }

@@ -7,7 +7,7 @@
     "files": "全部文件",
     "downloads": "传输",
     "shared": "分享文件",
-    "favorites": "云收藏",
+    "favorites": "收藏",
     "profile": "我的",
     "prev": "上一栏",
     "next": "下一栏"
@@ -148,7 +148,11 @@
       "rename": "重命名",
       "delete": "删除",
       "move": "移动到…",
-      "cancel": "取消"
+      "cancel": "取消",
+      "favorite": "收藏",
+      "unfavorite": "取消收藏",
+      "favorited": "已收藏",
+      "unfavorited": "已取消收藏"
     }
   },
   "albums": {
@@ -171,6 +175,15 @@
     "clear": "清空最近记录",
     "clear_confirm": "要清空全部最近记录吗？",
     "cleared": "最近记录已清空"
+  },
+  "favorites": {
+    "empty_title": "还没有收藏",
+    "empty_desc": "在文件列表按 X 选「收藏」，文件和文件夹都可以",
+    "remove": "取消收藏",
+    "removed": "已取消收藏",
+    "clear": "清空收藏",
+    "clear_confirm": "确定清空所有收藏吗？",
+    "cleared": "已清空收藏"
   },
   "download": {
     "title": "传输管理",

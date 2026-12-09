@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "cloud/drive/drive_manager.hpp"
+#include "cloud/drive/favorites_store.hpp"
 #include "cloud/drive/listening_store.hpp"
 #include "cloud/drive/music_session.hpp"
 #include "cloud/drive/recent_store.hpp"
@@ -39,11 +40,14 @@ namespace cloud {
 
 namespace {
 
-constexpr int kDownloadsTabIndex = 2;
+// Recent(0) / files(1) / favorites(2) / downloads(3) / profile(4); the
+// history and favorites tabs can hide when empty.
+constexpr int kDownloadsTabIndex = 3;
 
 AutoTabFrame* gTabs = nullptr;
 AutoSidebarItem* gRecentTab = nullptr;
 RecentPage* gRecentPage = nullptr;
+AutoSidebarItem* gFavoritesTab = nullptr;
 std::shared_ptr<bool> gTabsAlive = std::make_shared<bool>(true);
 
 /// Drive name pill pinned to the right end of the tab bar. It is a passive
@@ -270,6 +274,10 @@ bool recentTabWanted() {
     return !BookLibrary::instance().snapshot().empty();
 }
 
+bool favoritesTabWanted() {
+    return !FavoritesStore::instance().items().empty();
+}
+
 void updateHistoryTabs();
 
 /// 书架标签默认按库里已有书籍显示。全新设备上 books.json 还是空的，书架页
@@ -299,6 +307,11 @@ void updateHistoryTabs() {
         gRecentTab->setVisibility(recentTabWanted()
                                       ? brls::Visibility::VISIBLE
                                       : brls::Visibility::GONE);
+
+    if (gFavoritesTab)
+        gFavoritesTab->setVisibility(favoritesTabWanted()
+                                         ? brls::Visibility::VISIBLE
+                                         : brls::Visibility::GONE);
 
     // 历史被清空时当前标签可能刚被隐藏，切到第一个可见标签。
     const int active = gTabs->getActiveIndex();
@@ -331,6 +344,7 @@ MainActivity::~MainActivity() {
     gTabs = nullptr;
     gRecentTab = nullptr;
     gRecentPage = nullptr;
+    gFavoritesTab = nullptr;
 }
 
 brls::View* MainActivity::createContentView() {
@@ -368,6 +382,9 @@ brls::View* MainActivity::createContentView() {
     });
     addTab(tabs, "cloud/tab/files"_i18n, "files",
            [] { return new FileListPage(); });
+    gFavoritesTab = addTab(tabs, "cloud/tab/favorites"_i18n, "favorites", [] {
+        return new FileListPage(FileListPage::Mode::Favorites);
+    });
     addTab(tabs, "cloud/tab/downloads"_i18n, "downloads",
            [] { return new DownloadPage(); });
     addTab(tabs, "cloud/tab/profile"_i18n, "profile",

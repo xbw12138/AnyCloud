@@ -148,7 +148,11 @@
       "rename": "Rename",
       "delete": "Delete",
       "move": "Move to…",
-      "cancel": "Cancel"
+      "cancel": "Cancel",
+      "favorite": "Favorite",
+      "unfavorite": "Remove from favorites",
+      "favorited": "Added to favorites",
+      "unfavorited": "Removed from favorites"
     }
   },
   "albums": {
@@ -171,6 +175,15 @@
     "clear": "Clear recent activity",
     "clear_confirm": "Clear all recent activity?",
     "cleared": "Recent activity cleared"
+  },
+  "favorites": {
+    "empty_title": "No favorites yet",
+    "empty_desc": "Press X on any file or folder and pick Favorite",
+    "remove": "Remove from favorites",
+    "removed": "Removed from favorites",
+    "clear": "Clear favorites",
+    "clear_confirm": "Clear all favorites?",
+    "cleared": "Favorites cleared"
   },
   "download": {
     "title": "Transfer Manager",
