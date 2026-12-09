@@ -7,6 +7,7 @@
 ### 修复
 
 - 修复 2.4.28 在线视频（夸克 / 阿里云盘 / 115 / 百度 / WebDAV）全部无法播放：该版本构建所用的 ffmpeg 7.1-5 未启用 https 协议，mpv 直接报 `No protocol handler found`；现已固定回带 mbedTLS 的 7.1-1
+- 修复百度网盘视频一直加载：获取 bdstoken 的接口改用网盘身份（浏览器 UA 返回 errno -6），恢复转码流播放，不再退回被限速的直链
 - 修复 CI 在 Linux 下生成桌面快捷方式失败：hacbrewpack 输出的 NSP 文件名是全小写，而重命名使用了大小写敏感的 titleid
 
 ## 2.4.28

@@ -199,7 +199,10 @@ void BaiduDrive::ensureBdstoken(
     // Call back outside the lock: panQuery() takes the same mutex.
     if (!cached.empty()) return next(cached);
 
-    http.getAsync(
+    // /api/gettemplatevariable 只接受网盘身份：浏览器 UA 返回 errno -6，
+    // 拿不到 bdstoken 时转码流接口会被跳过，视频只能退回被限速的直链。
+    nxkit::HttpClient pan = withPanUA(this->http);
+    pan.getAsync(
         std::string(kPanBase) + "/api/gettemplatevariable",
         {{"fields", "[\"bdstoken\"]"},
          {"clienttype", "0"},
