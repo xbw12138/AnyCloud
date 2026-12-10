@@ -77,6 +77,22 @@ void startMpvStream(const std::string& url, const std::string& headers) {
     // ffmpeg's concat demuxer rejects its own entries ("Unsafe file name")
     // unless safe mode is off, and the relay's segment urls are http links.
     mpv.command_async("set", "demuxer-lavf-o", "safe=0");
+    // Live HLS ships 10-15s segments and a three-entry playlist, so the 10MiB
+    // file cache barely covers one segment: a single slow segment stalls the
+    // picture. Live keeps a deeper forward-only buffer instead.
+    const bool hls = url.find(".m3u8") != std::string::npos ||
+                     url.find(".m3u") != std::string::npos;
+    if (hls) {
+        mpv.command_async("set", "demuxer-max-bytes", "32MiB");
+        mpv.command_async("set", "demuxer-max-back-bytes", "4MiB");
+        mpv.command_async("set", "demuxer-readahead-secs", "15");
+        mpv.command_async("set", "cache-secs", "30");
+    } else {
+        mpv.command_async("set", "demuxer-max-bytes", "10MiB");
+        mpv.command_async("set", "demuxer-max-back-bytes", "5MiB");
+        mpv.command_async("set", "demuxer-readahead-secs", "1");
+        mpv.command_async("set", "cache-secs", "10");
+    }
     // ffmpeg would send mpv's own (Lavf/mpv) User-Agent instead of the one the
     // provider signed the link with, which makes some CDNs answer 403.
     std::string userAgent = headerValue(headers, "User-Agent");
