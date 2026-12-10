@@ -240,10 +240,42 @@ cpr::Payload HttpClient::toPayload(const Query& form) {
 
 HttpResult HttpClient::get(const std::string& path, const Query& query, int timeout) const {
     const int64_t started = nowMs();
-    cpr::Response response =
-        cpr::Get(cpr::Url{urlFor(path)}, toParameters(query), headers(), redirect(), sslOptions(),
-                 cpr::Timeout{timeoutFor(timeout)});
+    std::string body;
+    bool overLimit = false;
+    cpr::Response response;
+    if (maxBodyBytes > 0) {
+        // Read through a capped callback: cpr would otherwise buffer the whole
+        // response, and a media server ignoring Range can answer with gigabytes.
+        response = cpr::Get(
+            cpr::Url{urlFor(path)}, toParameters(query), headers(), redirect(),
+            sslOptions(), cpr::Timeout{timeoutFor(timeout)},
+            cpr::WriteCallback{[this, &body, &overLimit](std::string data,
+                                                         intptr_t) {
+                if (body.size() + data.size() > maxBodyBytes) {
+                    overLimit = true;
+                    return false;
+                }
+                body += data;
+                return true;
+            }});
+    } else {
+        response = cpr::Get(cpr::Url{urlFor(path)}, toParameters(query),
+                            headers(), redirect(), sslOptions(),
+                            cpr::Timeout{timeoutFor(timeout)});
+        body = response.text;
+    }
     HttpResult result = fromResponse(response);
+    if (maxBodyBytes > 0) {
+        result.body = std::move(body);
+        if (overLimit) {
+            // Keep the status: callers still need to know it answered 200 and
+            // that the payload was simply too large to be a real answer.
+            result.ok = false;
+            result.code = 0;
+            result.error = "body over " + std::to_string(maxBodyBytes) +
+                           " bytes";
+        }
+    }
     logRequest("GET", displayUrl(urlFor(path), query), started, result);
     return result;
 }

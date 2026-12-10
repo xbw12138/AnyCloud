@@ -2677,9 +2677,15 @@ void PlayerPage::onMpvEvent(int event) {
                         nxkit::HttpResult out;
                         try {
                             nxkit::HttpClient client;
+                            client.setHeaderBlock(fields);
                             // Only the status matters; do not pull the film.
-                            client.setHeaderBlock(fields +
-                                                  "Range: bytes=0-1023\r\n");
+                            // Range must be its own header: appending it to the
+                            // provider block turned it into part of the last
+                            // value whenever that block had no trailing CRLF
+                            // (Quark's), so the CDN answered 200 with the whole
+                            // file and cpr buffered gigabytes -> bad_alloc.
+                            client.setHeader("Range", "bytes=0-1023");
+                            client.setMaxBodyBytes(8 * 1024);
                             client.setTimeout(20000);
                             out = client.get(url);
                         } catch (const std::exception& e) {

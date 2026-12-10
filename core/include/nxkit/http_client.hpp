@@ -72,6 +72,11 @@ public:
     void setTimeout(int milliseconds) { timeoutMs = milliseconds; }
     int timeout() const { return timeoutMs; }
 
+    /// Caps how much of a GET response is buffered (0 = unlimited). Media
+    /// links must set this: a server that ignores Range answers 200 with the
+    /// whole file and buffering it terminates the app with bad_alloc.
+    void setMaxBodyBytes(size_t bytes) { maxBodyBytes = bytes; }
+
     HttpResult get(const std::string& path, const Query& query = {}, int timeout = -1) const;
     HttpResult post(const std::string& path, const Query& query = {}, const Query& form = {}, int timeout = -1) const;
     HttpResult postJson(const std::string& path, const Query& query, const nlohmann::json& body,
@@ -113,6 +118,7 @@ private:
     bool followRedirects = true;
     std::string caBundle;
     int timeoutMs = 10000;
+    size_t maxBodyBytes = 0;
 };
 
 }  // namespace nxkit
