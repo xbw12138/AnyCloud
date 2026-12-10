@@ -47,6 +47,20 @@
 
 ### Switch
 
+推荐用容器构建：与 CI 使用同一镜像，工具链版本不会随本机 pacman 漂移
+（本机 `switch-ffmpeg` 升到 7.1-5 后协议里没有 https，编出来的包在线视频全部无法播放）。
+
+```sh
+brew install --cask orbstack     # 或 Docker Desktop
+docker pull --platform linux/amd64 devkitpro/devkita64:20251117
+./scripts/build_local.sh          # 等价于下面的容器命令
+# docker run --rm -v "$PWD":/data devkitpro/devkita64:20251117 bash -c "/data/scripts/build_switch.sh"
+```
+
+产物：`build_switch/apps/cloud/cloud.nro`
+
+#### 本机原生构建（可选，需自行锁版本）
+
 前置：
 
 - [devkitPro](https://devkitpro.org/)（`DEVKITPRO`、`DEVKITARM` 环境变量）
