@@ -49,4 +49,6 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: cloud-nro
-          path: build_switch/apps/cloud/cloud.nro
+          path: |
+            build_switch/apps/cloud/cloud.nro
+            build_switch/apps/cloud/cloud.elf
