@@ -53,11 +53,19 @@
 ```sh
 brew install --cask orbstack     # 或 Docker Desktop
 docker pull --platform linux/amd64 devkitpro/devkita64:20251117
-./scripts/build_local.sh          # 等价于下面的容器命令
-# docker run --rm -v "$PWD":/data devkitpro/devkita64:20251117 bash -c "/data/scripts/build_switch.sh"
+
+# 一次性：预热镜像，把 mupdf / libwebp 等依赖装进镜像并提交成 anycloud/devkit-a64，
+# 之后每次构建都不再联网装包（否则每次都要重装，且 PDF 与夸克封面可能装不上）。
+docker run --platform linux/amd64 --name anycloud-preheat \
+    -v "$PWD":/data devkitpro/devkita64:20251117 bash -c "/data/scripts/build_switch.sh"
+docker commit anycloud-preheat anycloud/devkit-a64:20251117
+docker rm anycloud-preheat
+
+./scripts/build_local.sh          # 之后每次构建只需这一条
 ```
 
-产物：`build_switch/apps/cloud/cloud.nro`
+产物：`build_switch/apps/cloud/cloud.nro`。
+注意 `build_switch/` 与 CI 共用，切换镜像后建议先 `rm -rf build_switch` 再编，避免缓存串版本。
 
 #### 本机原生构建（可选，需自行锁版本）
 
@@ -246,7 +254,7 @@ cmake/NXKitApp.cmake 应用打包宏（Switch 下生成 NACP + NRO）
 
 <img src="promo/douyin-qr.png" width="200" alt="打开抖音扫码关注 爱柯基">
 
-（宣传海报：[抖音竖版](promo/AnyCloud-2.0.5-poster-douyin.png) · [横版](promo/AnyCloud-2.0.5-poster-landscape.png)）
+（宣传海报：[抖音竖版](promo/AnyCloud-2.4.31-poster-douyin.png) · [横版](promo/AnyCloud-2.4.31-poster-landscape.png)）
 
 ## 许可证
 
