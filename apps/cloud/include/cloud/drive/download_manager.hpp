@@ -94,12 +94,21 @@ private:
     void update(const std::shared_ptr<TaskState>& state,
                 std::function<void(TaskState&)> mutate);
 
+    /// Keeps the console from sleeping while any transfer is queued or running,
+    /// and releases it once the queue is idle. The Switch's automatic screen
+    /// dimming / sleep timer would otherwise suspend the download thread mid-
+    /// transfer and the connection times out.
+    void syncScreenDimming();
+
     void loadHistory();
     void saveHistory();
 
     mutable std::mutex mutex;
     std::vector<std::shared_ptr<TaskState>> tasks;
     uint64_t nextId = 1;
+    /// Whether the download hold is currently taken, so repeated sync calls
+    /// only touch the keep-awake count on a real idle <-> active transition.
+    std::atomic<bool> screenHoldActive{false};
 };
 
 }  // namespace cloud

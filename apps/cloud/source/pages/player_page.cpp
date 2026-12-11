@@ -31,6 +31,7 @@
 #include "cloud/util/error_log.hpp"
 #include "cloud/util/trace_log.hpp"
 #include "cloud/util/http_headers.hpp"
+#include "cloud/util/keep_awake.hpp"
 #include "cloud/util/live_asr.hpp"
 #include "cloud/util/media_order.hpp"
 #include "cloud/util/music_meta.hpp"
@@ -1273,8 +1274,7 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
 #ifdef __SWITCH__
     // Report the console as playing media, otherwise the screen dims and the
     // system sleep timer eventually kicks in while the video keeps playing.
-    brls::Application::getPlatform()->disableScreenDimming(
-        true, "media playback", "cloud");
+    cloud::keepAwake("player");
 #endif
 
 #ifdef NXKIT_WITH_MPV
@@ -1626,8 +1626,7 @@ PlayerPage::~PlayerPage() {
     this->cancelSleepTimer();
     this->savePosition();
 #ifdef __SWITCH__
-    brls::Application::getPlatform()->disableScreenDimming(
-        false, "media playback", "cloud");
+    cloud::releaseAwake("player");
 #endif
     if (this->isAudio) {
 #ifdef NXKIT_WITH_MPV

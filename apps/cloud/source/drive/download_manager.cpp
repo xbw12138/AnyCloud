@@ -31,6 +31,7 @@
 
 #include "cloud/drive/drive_manager.hpp"
 #include "cloud/util/error_log.hpp"
+#include "cloud/util/keep_awake.hpp"
 #include "nxkit/http_client.hpp"
 #include "nxkit/paths.hpp"
 
@@ -1138,6 +1139,7 @@ uint64_t DownloadManager::start(std::shared_ptr<DriveProvider> provider,
     // Remember the task right away so an app exit mid-download still leaves a
     // visible history entry.
     this->saveHistory();
+    this->syncScreenDimming();
     return state->id;
 }
 
@@ -1163,6 +1165,7 @@ uint64_t DownloadManager::upload(std::shared_ptr<DriveProvider> provider,
 
     this->launchUpload(state);
     this->saveHistory();
+    this->syncScreenDimming();
     return state->id;
 }
 
@@ -1620,6 +1623,7 @@ void DownloadManager::remove(uint64_t id) {
     // The record is gone, so the part file would never be resumed.
     if (!partial.empty()) dropPartialDownload(partial);
     this->saveHistory();
+    this->syncScreenDimming();
 }
 
 void DownloadManager::cancel(uint64_t id) {
@@ -1640,7 +1644,10 @@ void DownloadManager::cancel(uint64_t id) {
             break;
         }
     }
-    if (changed) this->saveHistory();
+    if (changed) {
+        this->saveHistory();
+        this->syncScreenDimming();
+    }
 }
 
 void DownloadManager::clearFinished() {
@@ -1664,6 +1671,7 @@ void DownloadManager::clearFinished() {
     // Clearing the list drops the records, so their part files are orphans.
     for (const auto& path : partials) dropPartialDownload(path);
     this->saveHistory();
+    this->syncScreenDimming();
 }
 
 std::vector<DownloadTask> DownloadManager::snapshot() const {
@@ -1717,6 +1725,37 @@ void DownloadManager::update(const std::shared_ptr<TaskState>& state,
     // Persist history whenever a task reaches a final state.
     if (finished) this->saveHistory();
     if (!failure.empty()) ErrorLog::instance().writeScrubbed(failure);
+    // A finished task may have emptied the queue; release the keep-awake lock.
+    if (finished) this->syncScreenDimming();
+}
+
+void DownloadManager::syncScreenDimming() {
+#ifdef __SWITCH__
+    // Keep the console awake while any transfer is queued or running. The
+    // screen dimming / system sleep timer would otherwise suspend the download
+    // thread mid-transfer and the connection times out, which is what a user
+    // sees as "the download stops when the screen goes black".
+    bool active = false;
+    {
+        std::lock_guard<std::mutex> lock(this->mutex);
+        for (const auto& task : this->tasks) {
+            if (task->state == DownloadState::Queued ||
+                task->state == DownloadState::Running) {
+                active = true;
+                break;
+            }
+        }
+    }
+    // Only touch the reference-counted hold on an actual transition, so the
+    // many calls (start, finish, cancel, remove) do not drift the count.
+    const bool previous = this->screenHoldActive.exchange(active);
+    if (previous != active) {
+        if (active)
+            keepAwake("downloads");
+        else
+            releaseAwake("downloads");
+    }
+#endif
 }
 
 }  // namespace cloud

@@ -297,6 +297,7 @@ nxkit_add_app(cloud
         source/util/iptv_source.cpp
         source/util/live_asr.cpp
         source/util/live_lines.cpp
+        source/util/keep_awake.cpp
         source/util/media_order.cpp
         source/util/music_meta.cpp
         source/util/range_relay.cpp
