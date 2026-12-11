@@ -58,6 +58,12 @@ public:
     void draw(NVGcontext* vg, float x, float y, float width, float height,
               brls::Style style, brls::FrameContext* ctx) override;
 
+    /// Live channels list several mirrors and the first one is often dead: on
+    /// a load failure the player walks on through `lines` from `index` instead
+    /// of stopping on the first broken line.
+    void setLiveLines(std::vector<std::string> lines, size_t index = 0);
+
+
 private:
     enum class LoopMode { Off, One, All };
 
@@ -270,6 +276,9 @@ private:
 
     std::string lastUrl;
     std::string lastHeaders;
+    /// Alternate mirrors of the opened live channel, and the one playing now.
+    std::vector<std::string> liveLines;
+    size_t liveLineIndex = 0;
     /// Alternate headers (e.g. Baidu's netdisk UA + cookie) tried once when
     /// the initial browser identity is rejected by the CDN.
     std::string fallbackHeaders;

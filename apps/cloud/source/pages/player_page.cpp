@@ -2415,6 +2415,11 @@ void PlayerPage::showPlaylistMenu() {
     brls::Application::pushActivity(new brls::Activity(dropdown));
 }
 
+void PlayerPage::setLiveLines(std::vector<std::string> lines, size_t index) {
+    this->liveLines = std::move(lines);
+    this->liveLineIndex = index < this->liveLines.size() ? index : 0;
+}
+
 void PlayerPage::startUrl(const std::string& url, const std::string& headers) {
 #ifdef NXKIT_WITH_MPV
     logDebug("player: startUrl '" + this->file.name + "' hdr=" +
@@ -2619,6 +2624,22 @@ void PlayerPage::onMpvEvent(int event) {
             break;
         }
         case MpvEventEnum::MPV_FILE_ERROR:
+            // Live sources list several mirrors per channel and the first one
+            // is regularly dead (connection refused), so walk on to the next
+            // mirror instead of failing the whole channel.
+            if (!this->liveLines.empty() &&
+                this->liveLineIndex + 1 < this->liveLines.size()) {
+                this->liveLineIndex++;
+                const std::string next = this->liveLines[this->liveLineIndex];
+                logDebug("player: live fallback line " +
+                         std::to_string(this->liveLineIndex + 1));
+                TraceLog::instance().add(
+                    "player: live fallback line " +
+                    std::to_string(this->liveLineIndex + 1));
+                this->setStatus("cloud/player/loading"_i18n);
+                this->startUrl(next, "");
+                break;
+            }
             // Baidu links signed for the web session are sometimes refused
             // when fetched with the browser identity; retry once with the
             // download headers (netdisk UA + cookie) before giving up.

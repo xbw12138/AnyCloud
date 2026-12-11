@@ -26,8 +26,10 @@ private:
     void load(bool forceRefresh);
     /// Fills the list from `snapshot`; runs on the UI thread.
     void rebuild(const IptvSnapshot& snapshot);
-    /// Plays one stream of a channel through a minimal provider.
-    void play(const std::string& name, const std::string& url);
+    /// Plays one stream of a channel through a minimal provider; `lines` holds
+    /// the channel's mirrors so the player can fall back when one is dead.
+    void play(const std::string& name, const std::string& url,
+              const std::vector<std::string>& lines, size_t index);
     /// One line plays at once, several lines open a picker.
     void openChannel(const IptvChannel& channel);
 

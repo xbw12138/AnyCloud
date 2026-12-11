@@ -393,7 +393,7 @@ void TvPage::rebuild(const IptvSnapshot& snapshot) {
 void TvPage::openChannel(const IptvChannel& channel) {
     if (channel.urls.empty()) return;
     if (channel.urls.size() == 1) {
-        this->play(channel.name, channel.urls.front());
+        this->play(channel.name, channel.urls.front(), channel.urls, 0);
         return;
     }
 
@@ -410,13 +410,16 @@ void TvPage::openChannel(const IptvChannel& channel) {
     auto playChoice = [this, name, urls](int choice) {
         if (choice < 0 || (size_t)choice >= urls.size()) return;
         const std::string url = urls[(size_t)choice];
-        brls::sync([this, name, url] { this->play(name, url); });
+        brls::sync([this, name, url, urls, choice] {
+            this->play(name, url, urls, (size_t)choice);
+        });
     };
     brls::Application::pushActivity(new brls::Activity(
         new brls::Dropdown(name, options, [](int) {}, 0, playChoice)));
 }
 
-void TvPage::play(const std::string& name, const std::string& url) {
+void TvPage::play(const std::string& name, const std::string& url,
+                  const std::vector<std::string>& lines, size_t index) {
     auto provider = std::make_shared<LiveProvider>(url);
 
     DriveFile file;
@@ -427,8 +430,9 @@ void TvPage::play(const std::string& name, const std::string& url) {
 
     std::vector<DriveFile> playlist;
     playlist.push_back(file);
-    brls::Application::pushActivity(new brls::Activity(
-        new PlayerPage(provider, std::move(playlist), 0, false)));
+    auto* page = new PlayerPage(provider, std::move(playlist), 0, false);
+    page->setLiveLines(lines, index);
+    brls::Application::pushActivity(new brls::Activity(page));
 }
 
 }  // namespace cloud

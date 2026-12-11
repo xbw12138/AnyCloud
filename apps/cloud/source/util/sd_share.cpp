@@ -1781,7 +1781,9 @@ private:
 };
 
 void playPushedUrl(const std::string& url, const std::string& title,
-                   const std::string& headers) {
+                   const std::string& headers,
+                   const std::vector<std::string>& lines = {},
+                   size_t lineIndex = 0) {
     auto provider = std::make_shared<PushProvider>(url, headers);
 
     DriveFile file;
@@ -1794,8 +1796,10 @@ void playPushedUrl(const std::string& url, const std::string& title,
                              std::to_string(isAudioName(file.name) ? 1 : 0));
     std::vector<DriveFile> playlist;
     playlist.push_back(file);
-    brls::Application::pushActivity(new brls::Activity(new PlayerPage(
-        provider, std::move(playlist), 0, isAudioName(file.name))));
+    auto* page = new PlayerPage(provider, std::move(playlist), 0,
+                                isAudioName(file.name));
+    page->setLiveLines(lines, lineIndex);
+    brls::Application::pushActivity(new brls::Activity(page));
 }
 
 void serveUpload(int fd, const Request& request) {
@@ -1905,9 +1909,12 @@ void serveTvRefresh(int fd) {
 /// Hands one line of a channel to the player; the player itself may only be
 /// touched on the main thread.
 void playTvLine(int channelIndex, const std::string& url,
-                const std::string& title) {
+                const std::string& title, const std::vector<std::string>& lines,
+                size_t lineIndex) {
     gTvChannel.store(channelIndex);
-    brls::sync([url, title] { playPushedUrl(url, title, ""); });
+    brls::sync([url, title, lines, lineIndex] {
+        playPushedUrl(url, title, "", lines, lineIndex);
+    });
 }
 
 void serveTvPlay(int fd, const Request& request) {
@@ -1931,7 +1938,8 @@ void serveTvPlay(int fd, const Request& request) {
 
     TraceLog::instance().add("share: tv play " + std::to_string(index) + "/" +
                              std::to_string(line));
-    playTvLine((int)index, channel.urls[(size_t)line], channel.name);
+    playTvLine((int)index, channel.urls[(size_t)line], channel.name,
+               channel.urls, (size_t)line);
     sendText(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
                  "Content-Length: 2\r\nConnection: close\r\n\r\nok");
 }
@@ -1972,7 +1980,7 @@ void serveTvStep(int fd, const Request& request) {
 
     const IptvChannel& channel = channels[(size_t)next];
     TraceLog::instance().add("share: tv step " + std::to_string(direction));
-    playTvLine(next, channel.urls.front(), channel.name);
+    playTvLine(next, channel.urls.front(), channel.name, channel.urls, 0);
     sendText(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
                  "Content-Length: 2\r\nConnection: close\r\n\r\nok");
 }
