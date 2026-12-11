@@ -2557,6 +2557,13 @@ void FileListPage::applyFiles(const std::vector<DriveFile>& files, int total,
         // Remember where the entry lives: the player looks for subtitles in the
         // same directory, also when playback is started from the recent list.
         file.parentId = this->pathStack.back().first;
+        // Drive listings leave the drive empty, and the starred / recent lists
+        // replay entries with it. Stamping it here keeps a file opened from a
+        // starred SMB folder from being rewritten as the active cloud drive.
+        if (file.providerId.empty() && this->provider) {
+            file.providerId = this->provider->id();
+            file.provider = this->provider->name();
+        }
         source->files.push_back(std::move(file));
     }
 

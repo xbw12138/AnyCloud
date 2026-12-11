@@ -6,6 +6,7 @@
 
 #include <ctime>
 #include <fstream>
+#include <map>
 
 #include <nlohmann/json.hpp>
 
@@ -18,6 +19,18 @@ namespace {
 
 const size_t kMaxEntries = 50;
 const char* kFileName = "recent.json";
+
+/// File servers address entries by posix path ("/D/Video/1.mkv"); cloud drives
+/// use opaque ids, so a leading slash identifies a share.
+bool looksLikePathId(const std::string& id) {
+    return !id.empty() && id[0] == '/';
+}
+
+/// Directory part of a posix path id, used to group entries of one folder.
+std::string folderOf(const std::string& id) {
+    const size_t slash = id.find_last_of('/');
+    return slash == std::string::npos ? std::string() : id.substr(0, slash);
+}
 
 }  // namespace
 
@@ -53,9 +66,14 @@ void RecentStore::add(const DriveFile& input) {
                 file.provider)) {
             file.providerId = provider->id();
             file.provider = provider->name();
-        } else if (auto current = DriveManager::instance().current()) {
-            file.providerId = current->id();
-            file.provider = current->name();
+        } else if (!looksLikePathId(file.id)) {
+            // Posix path ids only exist on file servers. Claiming the active
+            // cloud drive here is what turned SMB entries opened from the
+            // starred list into unplayable "Baidu" records.
+            if (auto current = DriveManager::instance().current()) {
+                file.providerId = current->id();
+                file.provider = current->name();
+            }
         }
     }
 
@@ -156,6 +174,35 @@ void RecentStore::load() {
         if (openedAt > 100000000000LL) openedAt /= 1000;
         this->entries.push_back(RecentItem{std::move(file), openedAt});
     }
+
+    // Records written before the browsed drive was stamped carry the active
+    // cloud drive ("baidu") although their id is a posix path. Only a file
+    // server can serve such an id, so those entries borrow the provider of a
+    // sibling entry from the same folder. When the connections are not loaded
+    // yet nothing is rewritten: the repair runs again on the next start.
+    std::map<std::string, std::string> folderProvider;
+    for (const RecentItem& item : this->entries) {
+        const DriveFile& file = item.file;
+        if (!looksLikePathId(file.id) ||
+            file.providerId.rfind("smb", 0) != 0)
+            continue;
+        if (DriveManager::instance().find(file.providerId))
+            folderProvider.emplace(folderOf(file.id), file.providerId);
+    }
+    if (folderProvider.empty()) return;
+    bool repaired = false;
+    for (RecentItem& item : this->entries) {
+        DriveFile& file = item.file;
+        if (!looksLikePathId(file.id)) continue;
+        if (file.providerId.rfind("smb", 0) == 0) continue;
+        const auto hit = folderProvider.find(folderOf(file.id));
+        if (hit == folderProvider.end()) continue;
+        file.providerId = hit->second;
+        if (auto provider = DriveManager::instance().find(file.providerId))
+            file.provider = provider->name();
+        repaired = true;
+    }
+    if (repaired) this->save();
 }
 
 void RecentStore::save() const {
