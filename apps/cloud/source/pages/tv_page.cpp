@@ -7,12 +7,14 @@
 #include <cctype>
 #include <functional>
 #include <map>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "cloud/drive/drive_provider.hpp"
 #include "cloud/pages/player_page.hpp"
 #include "cloud/ui/now_playing_overlay.hpp"
+#include "cloud/util/live_lines.hpp"
 #include "cpr/async.h"
 
 using namespace brls::literals;
@@ -397,16 +399,40 @@ void TvPage::openChannel(const IptvChannel& channel) {
         return;
     }
 
-    std::vector<std::string> options;
-    options.reserve(channel.urls.size());
-    for (size_t i = 0; i < channel.urls.size(); i++)
-        options.push_back("线路" + std::to_string(i + 1));
-
     const std::string name = channel.name;
     const std::vector<std::string> urls = channel.urls;
-    // The sheet pops itself right after the select callback, so pushing the
-    // player there would pop the player instead of the sheet. Run it once the
-    // stack is settled again.
+    // Mirrors of one channel regularly differ by an order of magnitude in
+    // throughput, so measure them before showing the sheet and open it on the
+    // fastest one instead of always offering line 1.
+    brls::Application::notify("cloud/player/loading"_i18n);
+    std::thread([this, alive = this->alive, name, urls] {
+        const std::vector<double> speeds = probeLiveLines(urls);
+        brls::sync([this, alive, name, urls, speeds] {
+            if (!*alive) return;
+            this->showLineSheet(name, urls, speeds);
+        });
+    }).detach();
+}
+
+void TvPage::showLineSheet(const std::string& name,
+                           const std::vector<std::string>& urls,
+                           const std::vector<double>& speeds) {
+    std::vector<std::string> options;
+    options.reserve(urls.size());
+    size_t fastest = 0;
+    for (size_t i = 0; i < urls.size(); i++) {
+        std::string label = "线路" + std::to_string(i + 1);
+        if (i < speeds.size()) {
+            if (speeds[i] <= 0) {
+                label += "  ·  无响应";
+            } else {
+                label += "  ·  " + std::to_string((int)speeds[i]) + "KB/s";
+                if (speeds[i] > speeds[fastest]) fastest = i;
+            }
+        }
+        options.push_back(label);
+    }
+
     auto playChoice = [this, name, urls](int choice) {
         if (choice < 0 || (size_t)choice >= urls.size()) return;
         const std::string url = urls[(size_t)choice];
@@ -414,8 +440,8 @@ void TvPage::openChannel(const IptvChannel& channel) {
             this->play(name, url, urls, (size_t)choice);
         });
     };
-    brls::Application::pushActivity(new brls::Activity(
-        new brls::Dropdown(name, options, [](int) {}, 0, playChoice)));
+    brls::Application::pushActivity(new brls::Activity(new brls::Dropdown(
+        name, options, [](int) {}, (int)fastest, playChoice)));
 }
 
 void TvPage::play(const std::string& name, const std::string& url,

@@ -8,6 +8,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "cloud/util/iptv_source.hpp"
 
@@ -32,6 +33,11 @@ private:
               const std::vector<std::string>& lines, size_t index);
     /// One line plays at once, several lines open a picker.
     void openChannel(const IptvChannel& channel);
+    /// Mirror picker; `speeds` holds the measured KB/s of each mirror and the
+    /// sheet opens on the fastest one.
+    void showLineSheet(const std::string& name,
+                       const std::vector<std::string>& urls,
+                       const std::vector<double>& speeds);
 
     /// Cleared when the page is destroyed, so a late reply from the worker
     /// thread does not touch freed labels.

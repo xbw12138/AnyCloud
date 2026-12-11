@@ -2956,6 +2956,22 @@ void PlayerPage::publishPerfStats() {
     stats.droppedFrames = mpv.getInt("frame-drop-count");
     stats.cacheSeconds = mpv.getDouble("demuxer-cache-duration");
     cloud::setPlayerPerfStats(stats);
+
+    // Live diagnostics: mpv.log is held open by mpv and cannot be read over the
+    // LAN share while the player runs, so cache depth / throughput / drops are
+    // mirrored into the trace log, which stays readable.
+    const auto now = std::chrono::steady_clock::now();
+    if (now - this->lastPerfTrace >= std::chrono::seconds(5)) {
+        this->lastPerfTrace = now;
+        char line[160];
+        snprintf(line, sizeof(line),
+                 "perf: cache=%.1fs spd=%lldKB/s drop=%lld paused=%d %dx%d",
+                 mpv.getDouble("demuxer-cache-duration"),
+                 (long long)(mpv.getInt("cache-speed") / 1024),
+                 (long long)mpv.getInt("frame-drop-count"),
+                 (int)mpv.getInt("paused-for-cache"), stats.width, stats.height);
+        TraceLog::instance().add(line);
+    }
 #endif
 }
 
@@ -3806,6 +3822,9 @@ void PlayerPage::draw(NVGcontext* vg, float x, float y, float width,
         if (!mpv.isStopped())
             mpv.draw(brls::Rect(0, 0, (float)brls::Application::contentWidth,
                                 (float)brls::Application::contentHeight));
+        // draw() runs every frame, unlike updateOsd(), so the throttled cache /
+        // throughput line keeps flowing while the picture plays without input.
+        if (!mpv.isStopped()) this->publishPerfStats();
         this->drawVolume(vg, x, y, width, height);
     }
 #endif

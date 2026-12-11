@@ -33,6 +33,7 @@
 #include "cloud/drive/music_session.hpp"
 #include "cloud/pages/player_page.hpp"
 #include "cloud/util/iptv_source.hpp"
+#include "cloud/util/live_lines.hpp"
 #include "cloud/util/trace_log.hpp"
 #include "nxkit/config.hpp"
 
@@ -1784,10 +1785,21 @@ void playPushedUrl(const std::string& url, const std::string& title,
                    const std::string& headers,
                    const std::vector<std::string>& lines = {},
                    size_t lineIndex = 0) {
-    auto provider = std::make_shared<PushProvider>(url, headers);
+    // A remote control that pushes a live channel sends every mirror; start the
+    // fastest one the same way the TV page does.
+    std::string startUrl = url;
+    if (lines.size() > 1) {
+        const std::vector<double> speeds = probeLiveLines(lines);
+        size_t best = lineIndex < lines.size() ? lineIndex : 0;
+        for (size_t i = 0; i < speeds.size(); i++)
+            if (speeds[i] > speeds[best]) best = i;
+        lineIndex = best;
+        startUrl = lines[best];
+    }
+    auto provider = std::make_shared<PushProvider>(startUrl, headers);
 
     DriveFile file;
-    file.id = url;
+    file.id = startUrl;
     file.name = title.empty() ? nameFromUrl(url) : title;
     file.providerId = "push";
     file.provider = "LAN";

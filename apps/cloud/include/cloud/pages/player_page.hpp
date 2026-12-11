@@ -6,6 +6,7 @@
 
 #include <borealis.hpp>
 
+#include <chrono>
 #include <memory>
 #include <string>
 #include <vector>
@@ -279,6 +280,8 @@ private:
     /// Alternate mirrors of the opened live channel, and the one playing now.
     std::vector<std::string> liveLines;
     size_t liveLineIndex = 0;
+    /// Throttles the periodic cache / throughput line in the trace log.
+    std::chrono::steady_clock::time_point lastPerfTrace{};
     /// Alternate headers (e.g. Baidu's netdisk UA + cookie) tried once when
     /// the initial browser identity is rejected by the CDN.
     std::string fallbackHeaders;

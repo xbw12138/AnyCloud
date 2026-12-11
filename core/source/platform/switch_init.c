@@ -13,6 +13,10 @@
 #include <unistd.h>
 
 static int nxlink_sock = -1;
+/* Result of socketInitialize, written next to the app's logs once the SD card
+   is mounted; a refused buffer configuration silently falls back to defaults. */
+static Result socket_rc = 0;
+static SocketInitConfig socket_cfg;
 
 uint32_t htonl(uint32_t hostlong) { return __builtin_bswap32(hostlong); }
 
@@ -54,7 +58,9 @@ void userAppInit(void)
 
     /* The bigger buffers need more transfer memory; if the service refuses the
        configuration fall back to its defaults instead of losing networking. */
-    if (R_FAILED(socketInitialize(&cfg)))
+    socket_rc = socketInitialize(&cfg);
+    socket_cfg = cfg;
+    if (R_FAILED(socket_rc))
     {
         cfg = *(socketGetDefaultInitConfig());
         cfg.bsd_service_type = BsdServiceType_System;
@@ -68,7 +74,8 @@ void userAppInit(void)
             cfg.num_bsd_sessions = 2;
             cfg.sb_efficiency    = 1;
         }
-        socketInitialize(&cfg);
+        socket_rc = socketInitialize(&cfg);
+        socket_cfg = cfg;
     }
 
 #ifdef DEBUG
@@ -84,6 +91,19 @@ void userAppInit(void)
 
     /* Enable "sdmc:/..." access for Config / DiskCache. */
     fsdevMountSdmc();
+
+    {
+        FILE *log = fopen("sdmc:/switch/nxkit/socket_cfg.log", "w");
+        if (log)
+        {
+            fprintf(log, "rc=0x%x rx=%u rx_max=%u tx=%u tx_max=%u sessions=%u eff=%u\n",
+                    socket_rc, socket_cfg.tcp_rx_buf_size,
+                    socket_cfg.tcp_rx_buf_max_size, socket_cfg.tcp_tx_buf_size,
+                    socket_cfg.tcp_tx_buf_max_size, socket_cfg.num_bsd_sessions,
+                    socket_cfg.sb_efficiency);
+            fclose(log);
+        }
+    }
 
     appletUnlockExit();
 }
