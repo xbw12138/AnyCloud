@@ -30,17 +30,44 @@ void userAppInit(void)
 
     cfg.bsd_service_type = BsdServiceType_System;
 
+    /* WAN throughput is window / RTT: the default 32 KiB TCP receive buffer
+       caps a ~200 ms CDN at a few Mbps, which is below what a 1080p live
+       segment (3.5 Mbps) needs, so mpv can never build up a buffer. Downloads
+       dominate this app, so give the receive side 128 KiB and let the service
+       grow it to 512 KiB. */
+    cfg.tcp_rx_buf_size     = 0x20000;
+    cfg.tcp_rx_buf_max_size = 0x80000;
+    cfg.tcp_tx_buf_size     = 0x8000;
+    cfg.tcp_tx_buf_max_size = 0x40000;
+
     AppletType at = appletGetAppletType();
     if (at == AppletType_Application || at == AppletType_SystemApplication)
     {
         cfg.num_bsd_sessions = 16;
         cfg.sb_efficiency    = 8;
-        socketInitialize(&cfg);
     }
     else
     {
         cfg.num_bsd_sessions = 2;
         cfg.sb_efficiency    = 1;
+    }
+
+    /* The bigger buffers need more transfer memory; if the service refuses the
+       configuration fall back to its defaults instead of losing networking. */
+    if (R_FAILED(socketInitialize(&cfg)))
+    {
+        cfg = *(socketGetDefaultInitConfig());
+        cfg.bsd_service_type = BsdServiceType_System;
+        if (at == AppletType_Application || at == AppletType_SystemApplication)
+        {
+            cfg.num_bsd_sessions = 16;
+            cfg.sb_efficiency    = 8;
+        }
+        else
+        {
+            cfg.num_bsd_sessions = 2;
+            cfg.sb_efficiency    = 1;
+        }
         socketInitialize(&cfg);
     }
 
