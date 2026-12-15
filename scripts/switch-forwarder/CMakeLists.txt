@@ -11,19 +11,43 @@ set(CMAKE_ASM_FLAGS "-g ${ARCH}")
 set(CMAKE_EXE_LINKER_FLAGS "-L${DEVKITPRO}/libnx/lib -specs=${DEVKITPRO}/libnx/switch.specs -g ${ARCH}")
 enable_language(ASM)
 
-find_program(HACBREWPACK_EXE NAMES hacbrewpack
-    HINTS "${CMAKE_SOURCE_DIR}/external/bin")
+# devkitPro 容器里的 hacbrewpack 是 Linux 版本，必须优先使用：仓库 external/bin
+# 下的是 macOS Mach-O，在容器内执行会报 Exec format error。
+if (EXISTS /opt/devkitpro/tools/bin/hacbrewpack)
+    set(HACBREWPACK_EXE /opt/devkitpro/tools/bin/hacbrewpack)
+else()
+    find_program(HACBREWPACK_EXE NAMES hacbrewpack
+        HINTS "${CMAKE_SOURCE_DIR}/external/bin")
+endif()
 if (NOT HACBREWPACK_EXE)
     message(FATAL_ERROR "Could not find hacbrewpack: place a binary in external/bin/ or install https://github.com/The-4n/hacBrewPack")
 endif()
 
 project(nsp_forwarder)
 
-# Reuse a forwarder NSP that was built by CI (or an earlier run). hacbrewpack is
-# a Linux x86_64 binary, so local macOS builds cannot regenerate it.
-if (EXISTS "${CMAKE_SOURCE_DIR}/resources/nsp_forwarder.nsp")
-    add_custom_target(nsp_forwarder.nsp)
-    return()
+# The NSP is dropped into the app's resource tree so it gets embedded in the
+# NRO romfs and installed at runtime via mini::InstallSD.
+set(FORWARDER_OUTPUT "${CMAKE_SOURCE_DIR}/resources/nsp_forwarder.nsp")
+set(FORWARDER_ICON "${CMAKE_SOURCE_DIR}/resources/img/cloud-icon.jpg")
+
+# Reuse a forwarder NSP only while it is still newer than everything it is built
+# from (icon and forwarder sources), so a CI-produced NSP does not get rebuilt
+# on every run. hacbrewpack only exists in the Linux devkitPro container, so the
+# NSP is regenerated only when one of those inputs actually changed.
+if (EXISTS "${FORWARDER_OUTPUT}")
+    file(GLOB _forwarder_inputs
+        "${CMAKE_CURRENT_SOURCE_DIR}/source/*"
+        "${CMAKE_CURRENT_SOURCE_DIR}/forwarder.json")
+    set(_forwarder_stale FALSE)
+    foreach(_input ${FORWARDER_ICON} ${_forwarder_inputs})
+        if (_input IS_NEWER_THAN "${FORWARDER_OUTPUT}")
+            set(_forwarder_stale TRUE)
+        endif()
+    endforeach()
+    if (NOT _forwarder_stale)
+        add_custom_target(nsp_forwarder.nsp)
+        return()
+    endif()
 endif()
 
 # 0101-0104 已被 Switch小程序/应用商店 等项目占用，AnyCloud 使用独立段避免冲突。
@@ -31,11 +55,7 @@ set(FORWARDER_TITLEID "010FF000FFFF01A0")
 set(FORWARDER_NAME "AnyCloud")
 set(FORWARDER_AUTHOR "xbw12138")
 set(FORWARDER_VERSION "1.0.1")
-set(FORWARDER_ICON "${CMAKE_SOURCE_DIR}/resources/img/cloud-icon.jpg")
 set(FORWARDER_NPDM "${CMAKE_CURRENT_SOURCE_DIR}/forwarder.json")
-# The NSP is dropped into the app's resource tree so it gets embedded in the
-# NRO romfs and installed at runtime via mini::InstallSD.
-set(FORWARDER_OUTPUT "${CMAKE_SOURCE_DIR}/resources/nsp_forwarder.nsp")
 
 set(FORWARDER_SRC
     "${PROJECT_SOURCE_DIR}/source/main.c"

@@ -1842,9 +1842,6 @@ void FileListPage::setup() {
 void FileListPage::buildGrid() {
     this->grid = new RecyclingGrid();
     this->grid->setGrow(1);
-    // This page draws its own empty-state illustration; the grid's built-in
-    // placeholder would flash while a folder is loading.
-    this->grid->setHintEnabled(false);
     // The recent / album walls are always four-column poster grids; the
     // browser keeps its list / grid toggle.
     const bool singleColumn = this->mode == Mode::Browse && this->listMode;

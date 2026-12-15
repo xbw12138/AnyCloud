@@ -355,3 +355,8 @@ if(PLATFORM_SWITCH AND BUILTIN_NSP)
     add_dependencies(cloud.nro nsp_forwarder.nsp)
 endif()
 
+if(PLATFORM_SWITCH)
+    # 丢弃未被引用的函数/数据段，体积主要来自静态链接的 mpv/ffmpeg/mupdf。
+    target_link_options(cloud PRIVATE -Wl,--gc-sections)
+endif()
+

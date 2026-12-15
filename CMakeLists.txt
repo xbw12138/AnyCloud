@@ -81,7 +81,7 @@ set(NXKIT_CORE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/core)
 # Every app gets its own title id / author, see cmake/NXKitApp.cmake
 set(NXKIT_DEFAULT_TITLEID "0x010FF000FFFF00FF")
 set(NXKIT_DEFAULT_AUTHOR "nxkit")
-set(NXKIT_DEFAULT_ICON ${NXKIT_RESOURCES_DIR}/img/icon.jpg)
+set(NXKIT_DEFAULT_ICON ${NXKIT_RESOURCES_DIR}/img/cloud-icon.jpg)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/NXKitApp.cmake)
 

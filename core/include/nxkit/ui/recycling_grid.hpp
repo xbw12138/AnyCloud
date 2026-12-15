@@ -2,11 +2,6 @@
 // Created by fang on 2022/6/15.
 //
 
-// register this view in main.cpp
-//#include "nxkit/ui/recycling_grid.hpp"
-//    brls::Application::registerXMLView("RecyclingGrid", RecyclingGrid::create);
-// <brls:View xml=@res/xml/views/recycling_grid.xml
-
 #pragma once
 
 #include <borealis.hpp>
@@ -120,13 +115,6 @@ public:
 
     void clearData();
 
-    void setEmpty(std::string msg = "");
-
-    void setError(std::string error = "");
-
-    /// 关闭列表为空时自动绘制的占位图，由调用方自行绘制空状态
-    void setHintEnabled(bool enabled);
-
     void selectRowAt(size_t index, bool animated);
 
     //    计算从start元素的顶点到index（不包含index）元素顶点的距离
@@ -200,9 +188,6 @@ private:
     std::function<void()> refreshAction    = nullptr;
 
     RecyclingGridContentBox* contentBox = nullptr;
-    brls::Image* hintImage;
-    bool hintEnabled = true;
-    brls::Label* hintLabel;
     ButtonRefresh* refreshButton;
     brls::Rect renderedFrame;
     std::vector<float> cellHeightCache;

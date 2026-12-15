@@ -15,24 +15,14 @@
 #include "nxkit/config.hpp"
 #include "nxkit/paths.hpp"
 #include "nxkit/ui/auto_tab_frame.hpp"
-#include "nxkit/ui/cover_grid_page.hpp"
-#include "nxkit/ui/qr_login_view.hpp"
-#include "nxkit/ui/recycling_grid.hpp"
-#include "nxkit/ui/settings_page.hpp"
 #include "nxkit/ui/svg_image.hpp"
-#include "nxkit/ui/text_box.hpp"
 #include "nxkit/utils/thread_helper.hpp"
 
 namespace nxkit {
 
 static void registerFrameworkViews() {
     brls::Application::registerXMLView("SVGImage", SVGImage::create);
-    brls::Application::registerXMLView("TextBox", TextBox::create);
     brls::Application::registerXMLView("AutoTabFrame", AutoTabFrame::create);
-    brls::Application::registerXMLView("RecyclingGrid", RecyclingGrid::create);
-    brls::Application::registerXMLView("CoverGridPage", CoverGridPage::create);
-    brls::Application::registerXMLView("SettingsPage", SettingsPage::create);
-    brls::Application::registerXMLView("QRLoginView", QRLoginView::create);
 }
 
 static void registerFrameworkTheme(const AppConfig& config) {
@@ -42,7 +32,7 @@ static void registerFrameworkTheme(const AppConfig& config) {
     light.addColor("brls/accent", config.lightAccent);
     dark.addColor("brls/accent", config.darkAccent);
 
-    // Card / skeleton colors used by CoverCard and RecyclingGrid.
+    // Card / skeleton colors used by RecyclingGrid and the tab frame.
     light.addColor("color/grey_1", nvgRGB(245, 246, 247));
     dark.addColor("color/grey_1", nvgRGB(51, 52, 53));
 

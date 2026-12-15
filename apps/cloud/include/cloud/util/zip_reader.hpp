@@ -28,7 +28,6 @@ public:
     ZipReader& operator=(const ZipReader&) = delete;
 
     bool open(const std::string& path, std::string* error);
-    bool isOpen() const { return this->file != nullptr; }
 
     /// Central directory listing in archive order.
     const std::vector<ZipEntryInfo>& entries() const { return this->listing; }

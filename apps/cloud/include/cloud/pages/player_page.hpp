@@ -27,10 +27,6 @@ public:
         this->invalidate();
     }
 
-    /// Track / knob colours, so the bar also reads on a light background.
-    void setTrackColor(NVGcolor value) { this->trackColor = value; }
-    void setThumbColor(NVGcolor value) { this->thumbColor = value; }
-
     void draw(NVGcontext* vg, float x, float y, float width, float height,
               brls::Style style, brls::FrameContext* ctx) override;
 

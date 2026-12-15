@@ -74,15 +74,6 @@ private:
 RecyclingGrid::RecyclingGrid() {
     brls::Logger::debug("View RecyclingGrid: create");
 
-    // Create hint views
-    this->hintImage = new brls::Image();
-    this->hintImage->detach();
-    this->hintImage->setImageFromRes("pictures/empty.png");
-    this->hintLabel = new brls::Label();
-    this->hintLabel->detach();
-    this->hintLabel->setFontSize(14);
-    this->hintLabel->setHorizontalAlign(brls::HorizontalAlign::CENTER);
-
     // Create Refresh button
     this->refreshButton = new ButtonRefresh();
     this->refreshButton->detach();
@@ -136,10 +127,6 @@ RecyclingGrid::RecyclingGrid() {
 
 RecyclingGrid::~RecyclingGrid() {
     brls::Logger::debug("View RecyclingGridActivity: delete");
-    if (this->hintImage) this->hintImage->freeView();
-    this->hintImage = nullptr;
-    if (this->hintLabel) this->hintLabel->freeView();
-    this->hintLabel = nullptr;
     delete this->dataSource;
     for (const auto& it : queueMap) {
         for (auto item : *it.second) {
@@ -162,18 +149,6 @@ void RecyclingGrid::draw(NVGcontext* vg, float x, float y, float width,
     itemsRecyclingLoop();
 
     ScrollingFrame::draw(vg, x, y, width, height, style, ctx);
-
-    if (!this->dataSource || this->dataSource->getItemCount() == 0) {
-        if (!this->hintEnabled || !this->hintImage) return;
-        float w1 = hintImage->getWidth(), w2 = hintLabel->getWidth();
-        float h1 = hintImage->getHeight(), h2 = hintLabel->getHeight();
-        this->hintImage->setAlpha(this->getAlpha());
-        this->hintImage->draw(vg, x + (width - w1) / 2, y + (height - h1) / 2,
-                              w1, h1, style, ctx);
-        this->hintLabel->setAlpha(this->getAlpha());
-        this->hintLabel->draw(vg, x + (width - w2) / 2, y + (height + h1) / 2,
-                              w2, h2, style, ctx);
-    }
 }
 
 void RecyclingGrid::registerCell(
@@ -362,20 +337,6 @@ void RecyclingGrid::clearData() {
         dataSource->clearData();
         this->reloadData();
     }
-}
-
-void RecyclingGrid::setEmpty(std::string msg) {
-    this->hintImage->setImageFromRes("pictures/empty.png");
-    this->hintLabel->setText(msg);
-    this->clearData();
-}
-
-void RecyclingGrid::setHintEnabled(bool enabled) { this->hintEnabled = enabled; }
-
-void RecyclingGrid::setError(std::string error) {
-    this->hintImage->setImageFromRes("pictures/empty.png");
-    this->hintLabel->setText(error);
-    this->clearData();
 }
 
 void RecyclingGrid::setDefaultCellFocus(size_t index) {

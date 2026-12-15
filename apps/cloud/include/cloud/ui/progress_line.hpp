@@ -19,8 +19,6 @@ public:
         this->invalidate();
     }
 
-    float getProgress() const { return this->progress; }
-
     void draw(NVGcontext* vg, float x, float y, float width, float height,
               brls::Style style, brls::FrameContext* ctx) override {
         if (width <= 0 || height <= 0) return;

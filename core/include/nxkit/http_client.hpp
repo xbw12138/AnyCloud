@@ -57,11 +57,6 @@ public:
     const std::string& cookie() const { return cookieValue; }
 
     void setBearerToken(const std::string& token) { bearer = token; }
-    void setVerifySsl(bool verify) { verifySsl = verify; }
-    /// CA bundle (PEM) used for certificate verification. Empty means "use
-    /// the shared default" (set via setDefaultCaBundle, usually
-    /// romfs:/cacert.pem on Switch) or the system trust store.
-    void setCaBundle(const std::string& path) { caBundle = path; }
     static void setDefaultCaBundle(const std::string& path);
     /// Applies the resolved CA bundle (if any) to a raw cpr session, for code
     /// that performs its own streaming requests. Call before setting
@@ -95,7 +90,6 @@ private:
     int timeoutFor(int timeout) const;
     cpr::Redirect redirect() const;
     cpr::SslOptions sslOptions() const;
-    std::string caBundlePath() const { return caBundle.empty() ? sharedCaBundle() : caBundle; }
 
     static const std::string& sharedCaBundle();
 
@@ -110,13 +104,12 @@ private:
 #ifdef __SWITCH__
         // No system trust store and the console clock is usually wrong, so
         // certificate verification fails on every request (wiliwili does the
-        // same). Call setVerifySsl(true) plus setCaBundle() to opt back in.
+        // same).
         false;
 #else
         true;
 #endif
     bool followRedirects = true;
-    std::string caBundle;
     int timeoutMs = 10000;
     size_t maxBodyBytes = 0;
 };

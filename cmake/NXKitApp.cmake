@@ -75,6 +75,7 @@ function(nxkit_add_app APP_NAME)
                 DEPENDS ${APP_NAME}
                 COMMAND ${NX_NACPTOOL_EXE} --create "${APP_DISPLAY_NAME}"
                 "${APP_AUTHOR}" "${APP_VERSION}" ${APP_NAME}.nacp --titleid=${APP_TITLEID}
+                COMMAND ${CMAKE_COMMAND} -E remove_directory ${CMAKE_BINARY_DIR}/resources
                 COMMAND ${CMAKE_COMMAND} -E copy_directory ${NXKIT_RESOURCES_DIR} ${CMAKE_BINARY_DIR}/resources
                 COMMAND ${CMAKE_COMMAND} -E remove_directory ${CMAKE_BINARY_DIR}/resources/font
                 COMMAND ${NX_ELF2NRO_EXE} ${APP_NAME}.elf ${APP_NAME}.nro --icon=${APP_ICON}

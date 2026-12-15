@@ -154,7 +154,7 @@ cpr::SslOptions HttpClient::sslOptions() const {
     options.verify_peer = verifySsl;
     // Only hand libcurl a CA file when we actually verify, otherwise an
     // unreadable romfs path would make the request fail for no reason.
-    if (verifySsl) options.ca_info = caBundlePath();
+    if (verifySsl) options.ca_info = sharedCaBundle();
     return options;
 }
 

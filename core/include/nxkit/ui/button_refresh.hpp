@@ -66,7 +66,6 @@ public:
 
 private:
     brls::ActionListener actionListener = nullptr;
-    brls::Animatable scale              = 1;
     brls::Animatable angle              = 0;
     SVGImage* refreshIcon               = nullptr;
 };
