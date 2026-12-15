@@ -7,6 +7,7 @@
 #include <mutex>
 #include <string>
 
+#include "cloud/drive/connection_store.hpp"
 #include "cloud/drive/drive_provider.hpp"
 #include "cloud/drive/webdav_session.hpp"
 
@@ -15,10 +16,14 @@ namespace cloud {
 /// A generic WebDAV collection (Nextcloud, Synology, Alist, nginx-dav, ...).
 /// File ids are paths inside the configured collection ("/" is its root), so
 /// rename / move / delete stay trivial, and playback hands mpv the real url
-/// plus a basic auth header instead of a local bridge.
+/// plus a basic auth header instead of a local bridge. One instance is created
+/// per saved account.
 class WebDavDrive : public DriveProvider {
 public:
-    std::string id() const override { return "webdav"; }
+    explicit WebDavDrive(const Connection& connection);
+
+    std::string id() const override { return "webdav:" + this->connection.id; }
+    std::string kind() const override { return "webdav"; }
     std::string name() const override { return "WebDAV"; }
     std::string rootId() const override { return "/"; }
 
@@ -75,6 +80,8 @@ private:
     std::string loginError() const;
 
     mutable std::mutex mutex;
+    Connection connection;
+    CredentialStore store;
     WebDavConfig credentials;
     bool configured = false;
 };

@@ -7,6 +7,7 @@
 #include <mutex>
 #include <unordered_map>
 
+#include "cloud/drive/connection_store.hpp"
 #include "cloud/drive/drive_provider.hpp"
 #include "nxkit/http_client.hpp"
 
@@ -14,9 +15,10 @@ namespace cloud {
 
 class Drive115 : public DriveProvider {
 public:
-    Drive115();
+    explicit Drive115(const Connection& connection);
 
-    std::string id() const override { return "115"; }
+    std::string id() const override { return "115:" + this->connection.id; }
+    std::string kind() const override { return "115"; }
     std::string name() const override { return "115网盘"; }
     std::string rootId() const override { return "0"; }
 
@@ -71,6 +73,8 @@ private:
                            const std::string& error)> callback);
 
     nxkit::HttpClient http;
+    Connection connection;
+    CredentialStore store;
     mutable std::mutex cookieMutex;
     mutable std::unordered_map<std::string, std::string> pickCodes;
 };

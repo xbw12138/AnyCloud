@@ -46,6 +46,8 @@ private:
     void openProviderMenu();
     /// Lists the saved accounts of the current drive, plus an "add" entry.
     void openAccountPicker();
+    /// Saved name of the account the card is showing.
+    std::string accountLabel() const;
 
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
 

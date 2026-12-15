@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "cloud/drive/connection_store.hpp"
 #include "cloud/drive/drive_provider.hpp"
 #include "nxkit/http_client.hpp"
 
@@ -20,9 +21,10 @@ namespace cloud {
 /// auth.aliyundrive.com. No developer application is required.
 class AliyunDrive : public DriveProvider {
 public:
-    AliyunDrive();
+    explicit AliyunDrive(const Connection& connection);
 
-    std::string id() const override { return "aliyun"; }
+    std::string id() const override { return "aliyun:" + this->connection.id; }
+    std::string kind() const override { return "aliyun"; }
     std::string name() const override { return "阿里云盘"; }
     std::string rootId() const override { return "root"; }
 
@@ -99,6 +101,8 @@ private:
                      const std::string& nextMarker);
 
     mutable std::mutex mutex;
+    Connection connection;
+    CredentialStore store;
     std::string refreshToken;
     std::string accessToken;
     std::string driveId;

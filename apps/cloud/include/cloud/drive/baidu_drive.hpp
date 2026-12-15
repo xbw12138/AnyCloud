@@ -7,6 +7,7 @@
 #include <mutex>
 #include <unordered_map>
 
+#include "cloud/drive/connection_store.hpp"
 #include "cloud/drive/drive_provider.hpp"
 #include "nxkit/http_client.hpp"
 
@@ -14,9 +15,10 @@ namespace cloud {
 
 class BaiduDrive : public DriveProvider {
 public:
-    BaiduDrive();
+    explicit BaiduDrive(const Connection& connection);
 
-    std::string id() const override { return "baidu"; }
+    std::string id() const override { return "baidu:" + this->connection.id; }
+    std::string kind() const override { return "baidu"; }
     std::string name() const override { return "百度网盘"; }
     std::string rootId() const override { return "/"; }
 
@@ -85,6 +87,8 @@ private:
     int64_t lookupFsId(const std::string& path);
 
     nxkit::HttpClient http;
+    Connection connection;
+    CredentialStore store;
     mutable std::mutex cookieMutex;
     mutable std::string bdstoken;
     /// Free accounts get errno 133 plus this token from /api/streaming before

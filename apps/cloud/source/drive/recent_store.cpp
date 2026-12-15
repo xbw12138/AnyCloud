@@ -131,6 +131,7 @@ void RecentStore::load() {
     nlohmann::json root = nlohmann::json::parse(input, nullptr, false);
     if (root.is_discarded() || !root.is_array()) return;
 
+    bool repaired = false;
     for (const auto& item : root) {
         if (this->entries.size() >= kMaxEntries) break;
         if (!item.is_object()) continue;
@@ -141,6 +142,7 @@ void RecentStore::load() {
         file.size = item.value("size", (uint64_t)0);
         file.updatedAt = item.value("modified", (int64_t)0);
         file.thumb = item.value("thumb", "");
+        file.category = item.value("category", 0);
         file.parentId = item.value("parent", "");
         file.parentName = item.value("parent_name", std::string());
         // Older records only stored the parent path; derive the folder name so
@@ -166,6 +168,13 @@ void RecentStore::load() {
                 file.provider = provider->name();
             }
         }
+        // Jellyfin / Emby items are named without a file extension, so only the
+        // video hint makes them show up on the recent wall. Records written
+        // before the hint was persisted get it back here.
+        if (file.category == 0 && file.providerId.rfind("jellyfin", 0) == 0) {
+            file.category = 1;
+            repaired = true;
+        }
         // Entries written before "opened_at" existed only carry the file's
         // modification time in milliseconds. Everything on the timeline is
         // compared in seconds, so normalise file values. A missing timestamp
@@ -189,8 +198,10 @@ void RecentStore::load() {
         if (DriveManager::instance().find(file.providerId))
             folderProvider.emplace(folderOf(file.id), file.providerId);
     }
-    if (folderProvider.empty()) return;
-    bool repaired = false;
+    if (folderProvider.empty()) {
+        if (repaired) this->save();
+        return;
+    }
     for (RecentItem& item : this->entries) {
         DriveFile& file = item.file;
         if (!looksLikePathId(file.id)) continue;
@@ -216,6 +227,7 @@ void RecentStore::save() const {
                         {"size", file.size},
                         {"modified", file.updatedAt},
                         {"thumb", file.thumb},
+                        {"category", file.category},
                         {"provider_id", file.providerId},
                         {"provider", file.provider},
                         {"parent", file.parentId},

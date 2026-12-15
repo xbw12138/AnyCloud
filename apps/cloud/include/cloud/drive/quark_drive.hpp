@@ -6,6 +6,7 @@
 
 #include <mutex>
 
+#include "cloud/drive/connection_store.hpp"
 #include "cloud/drive/drive_provider.hpp"
 #include "nxkit/http_client.hpp"
 
@@ -13,9 +14,10 @@ namespace cloud {
 
 class QuarkDrive : public DriveProvider {
 public:
-    QuarkDrive();
+    explicit QuarkDrive(const Connection& connection);
 
-    std::string id() const override { return "quark"; }
+    std::string id() const override { return "quark:" + this->connection.id; }
+    std::string kind() const override { return "quark"; }
     std::string name() const override { return "夸克网盘"; }
 
     void loadCredentials() override;
@@ -96,6 +98,8 @@ private:
     void mergeResponseCookies(const nxkit::HttpResult& result);
 
     nxkit::HttpClient http;
+    Connection connection;
+    CredentialStore store;
     mutable std::mutex cookieMutex;
     int64_t sessionRefreshedAt = 0;
 };

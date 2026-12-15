@@ -17,7 +17,12 @@ namespace cloud {
 
 class LoginPage : public brls::Activity {
 public:
-    LoginPage();
+    /// `newAccount` marks a connection that was created for "add account":
+    /// backing out without signing in removes it again, so the account list
+    /// does not collect empty entries. `fallbackId` is the drive to go back to
+    /// in that case; it is ignored for an existing account.
+    explicit LoginPage(bool newAccount = false,
+                       const std::string& fallbackId = std::string());
     ~LoginPage() override;
 
     brls::View* createContentView() override;
@@ -37,6 +42,13 @@ private:
     brls::RepeatingTask* pollTask = nullptr;
     std::string qrTokenValue;
     bool finished = false;
+
+    bool newAccount = false;
+    std::string fallbackId;
+    /// Drive type / connection this page signs in, captured when the content
+    /// view is built: the destructor needs them to drop an abandoned account.
+    std::string kind;
+    std::string connectionId;
 };
 
 }  // namespace cloud

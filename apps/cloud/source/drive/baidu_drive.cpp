@@ -150,7 +150,8 @@ uint64_t numberUInt(const json& value) {
 
 }  // namespace
 
-BaiduDrive::BaiduDrive() {
+BaiduDrive::BaiduDrive(const Connection& connection)
+    : connection(connection), store("baidu", connection.id) {
     http.setTimeout(20000);
     http.setHeader("User-Agent", kWebUA);
     http.setHeader("Referer", "https://pan.baidu.com/");
@@ -158,7 +159,7 @@ BaiduDrive::BaiduDrive() {
 
 void BaiduDrive::loadCredentials() {
     std::lock_guard<std::mutex> lock(cookieMutex);
-    http.setCookie(nxkit::AuthStore::instance().get("cloud.baidu.cookie"));
+    http.setCookie(this->store.get("cookie"));
 }
 
 bool BaiduDrive::isLoggedIn() const {
@@ -173,14 +174,14 @@ void BaiduDrive::logout() {
         bdstoken.clear();
         fsIds.clear();
     }
-    nxkit::AuthStore::instance().remove("cloud.baidu.cookie");
-    nxkit::AuthStore::instance().remove("cloud.baidu.uid");
-    nxkit::AuthStore::instance().remove("cloud.baidu.nickname");
+    this->store.remove("cookie");
+    this->store.remove("uid");
+    this->store.remove("nickname");
 }
 
 void BaiduDrive::saveCookie() {
     std::lock_guard<std::mutex> lock(cookieMutex);
-    nxkit::AuthStore::instance().set("cloud.baidu.cookie", http.cookie());
+    this->store.set("cookie", http.cookie());
 }
 
 nxkit::Query BaiduDrive::panQuery(nxkit::Query query) const {
@@ -363,23 +364,20 @@ void BaiduDrive::qrPoll(
                       http.getAsync(
                           std::string(kPanBase) + "/rest/2.0/xpan/nas",
                           {{"method", "uinfo"}, {"lang", "zh"}},
-                          [callback](const nxkit::HttpResult& info) {
+                          [callback, store = this->store](
+                              const nxkit::HttpResult& info) {
                               if (info.ok) {
                                   json user = info.json();
                                   std::string uid =
                                       std::to_string(numberUInt(user.value(
                                           "uk", json(0))));
-                                  if (uid != "0")
-                                      nxkit::AuthStore::instance().set(
-                                          "cloud.baidu.uid", uid);
+                                  if (uid != "0") store.set("uid", uid);
                                   std::string name =
                                       user.value("netdisk_name", std::string());
                                   if (name.empty())
                                       name =
                                           user.value("baidu_name", std::string());
-                                  if (!name.empty())
-                                      nxkit::AuthStore::instance().set(
-                                          "cloud.baidu.nickname", name);
+                                  if (!name.empty()) store.set("nickname", name);
                               }
                               callback(QrStatus::Success, "");
                           });
@@ -414,11 +412,9 @@ void BaiduDrive::accountInfo(
                 info.memberType = "会员";
 
             std::string uid = std::to_string(numberUInt(root.value("uk", json(0))));
-            if (uid != "0")
-                nxkit::AuthStore::instance().set("cloud.baidu.uid", uid);
+            if (uid != "0") this->store.set("uid", uid);
             if (!info.nickname.empty())
-                nxkit::AuthStore::instance().set("cloud.baidu.nickname",
-                                                 info.nickname);
+                this->store.set("nickname", info.nickname);
 
             this->ensureBdstoken(
                 [this, callback, info](const std::string&) mutable {
@@ -571,11 +567,10 @@ int64_t BaiduDrive::lookupFsId(const std::string& path) {
 
 void BaiduDrive::ensureUid(
     std::function<void(bool, const std::string&)> done) {
-    if (!nxkit::AuthStore::instance().get("cloud.baidu.uid").empty())
-        return done(true, "");
+    if (!this->store.get("uid").empty()) return done(true, "");
     http.getAsync(std::string(kPanBase) + "/rest/2.0/xpan/nas",
                   {{"method", "uinfo"}, {"lang", "zh"}},
-                  [done](const nxkit::HttpResult& result) {
+                  [done, store = this->store](const nxkit::HttpResult& result) {
                       if (!result.ok) return done(false, result.error);
                       json root = result.json();
                       if (root.value("errno", -1) != 0)
@@ -583,7 +578,7 @@ void BaiduDrive::ensureUid(
                       std::string uid = std::to_string(
                           numberUInt(root.value("uk", json(0))));
                       if (uid == "0") return done(false, "baidu: no user id");
-                      nxkit::AuthStore::instance().set("cloud.baidu.uid", uid);
+                      store.set("uid", uid);
                       done(true, "");
                   });
 }
@@ -613,7 +608,7 @@ void BaiduDrive::requestDownloadUrl(
                        const std::string&)> callback) {
     std::string bduss;
     std::string cookie;
-    std::string uid = nxkit::AuthStore::instance().get("cloud.baidu.uid");
+    std::string uid = this->store.get("uid");
     {
         std::lock_guard<std::mutex> lock(cookieMutex);
         cookie = http.cookie();

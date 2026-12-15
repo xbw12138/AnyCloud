@@ -240,6 +240,7 @@ nxkit_add_app(cloud
         source/drive/download_manager.cpp
         source/drive/drive_manager.cpp
         source/drive/drive_provider.cpp
+        source/drive/jellyfin_drive.cpp
         source/drive/favorites_store.cpp
         source/drive/listening_store.cpp
         source/drive/music_session.cpp
@@ -252,6 +253,7 @@ nxkit_add_app(cloud
         source/drive/webdav_drive.cpp
         source/drive/webdav_session.cpp
         source/pages/login_page.cpp
+        source/pages/jellyfin_login_view.cpp
         source/pages/smb_login_view.cpp
         source/pages/webdav_login_view.cpp
         source/pages/file_list_page.cpp
@@ -259,6 +261,7 @@ nxkit_add_app(cloud
         source/pages/local_dir_page.cpp
         source/pages/local_file_picker.cpp
         source/pages/sd_file_page.cpp
+        source/pages/save_backup_page.cpp
         source/pages/screenshot_page.cpp
         source/pages/profile_page.cpp
         source/pages/settings_page.cpp
@@ -301,6 +304,7 @@ nxkit_add_app(cloud
         source/util/media_order.cpp
         source/util/music_meta.cpp
         source/util/range_relay.cpp
+        source/util/save_backup.cpp
         source/util/sd_share.cpp
         source/util/text_encoding.cpp
         source/util/time_sync.cpp
@@ -308,6 +312,7 @@ nxkit_add_app(cloud
         source/util/video_meta.cpp
         source/util/gbk_table.cpp
         source/util/zip_extract.cpp
+        source/util/zip_writer.cpp
         ${CLOUD_PDF_SOURCES}
         LIBS
         ${CLOUD_LIBS}

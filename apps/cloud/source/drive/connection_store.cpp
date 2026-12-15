@@ -17,6 +17,67 @@ namespace {
 const char* kKeyList = "cloud.connections";
 const char* kSmbPrefix = "cloud.conn.smb.";
 const char* kKeyActiveConnection = "cloud.active_connection";
+/// Monotonic id counter per provider, so a removed account never hands its
+/// stale credentials to the next one ("quark2" stays retired).
+const char* kKeySeqPrefix = "cloud.conn_seq.";
+
+/// Old single-account keys, migrated once into the connection list.
+struct LegacyField {
+    const char* key;
+    const char* field;
+};
+
+struct LegacyAccount {
+    const char* provider;
+    const char* label;
+    std::vector<LegacyField> fields;
+};
+
+const std::vector<LegacyAccount>& legacyAccounts() {
+    static const std::vector<LegacyAccount> accounts = {
+        {"quark",
+         "夸克网盘",
+         {{"cloud.quark.cookie", "cookie"},
+          {"cloud.quark.nickname", "nickname"}}},
+        {"aliyun",
+         "阿里云盘",
+         {{"cloud.aliyun.refresh_token", "refresh_token"},
+          {"cloud.aliyun.access_token", "access_token"},
+          {"cloud.aliyun.drive_id", "drive_id"},
+          {"cloud.aliyun.nickname", "nickname"},
+          {"cloud.aliyun.expires_at", "expires_at"}}},
+        {"115",
+         "115网盘",
+         {{"cloud.115.cookie", "cookie"},
+          {"cloud.115.nickname", "nickname"}}},
+        {"baidu",
+         "百度网盘",
+         {{"cloud.baidu.cookie", "cookie"},
+          {"cloud.baidu.uid", "uid"},
+          {"cloud.baidu.nickname", "nickname"}}},
+        {"webdav",
+         "WebDAV",
+         {{"cloud.webdav.url", "url"},
+          {"cloud.webdav.user", "user"},
+          {"cloud.webdav.password", "password"},
+          {"cloud.webdav.signed_out", "signed_out"}}},
+        {"jellyfin",
+         "Jellyfin / Emby",
+         {{"cloud.jellyfin.url", "url"},
+          {"cloud.jellyfin.user", "user"},
+          {"cloud.jellyfin.password", "password"},
+          {"cloud.jellyfin.token", "token"},
+          {"cloud.jellyfin.user_id", "user_id"},
+          {"cloud.jellyfin.signed_out", "signed_out"}}},
+    };
+    return accounts;
+}
+
+const LegacyAccount* findLegacyAccount(const std::string& provider) {
+    for (const auto& account : legacyAccounts())
+        if (provider == account.provider) return &account;
+    return nullptr;
+}
 
 /// Old single-share keys, migrated once into the connection list.
 const char* kLegacyServer = "cloud.smb.server";
@@ -74,6 +135,7 @@ void ConnectionStore::reload() {
         this->loadLocked();
     }
     this->migrateLegacySmb();
+    this->migrateLegacyDrives();
 }
 
 std::vector<Connection> ConnectionStore::list() const {
@@ -114,6 +176,64 @@ std::string ConnectionStore::makeName(const std::string& provider,
         }
         if (!used) return candidate;
         candidate = root + " (" + std::to_string(suffix++) + ")";
+    }
+}
+
+Connection ConnectionStore::add(const std::string& provider,
+                                const std::string& name) {
+    const std::string unique = this->makeName(provider, name);
+
+    std::lock_guard<std::mutex> lock(this->mutex);
+    Connection connection;
+    connection.id = this->nextIdLocked(provider);
+    connection.provider = provider;
+    connection.name = unique;
+    this->connections.push_back(connection);
+    this->saveLocked();
+    return connection;
+}
+
+void ConnectionStore::rename(const std::string& id, const std::string& name) {
+    if (id.empty() || name.empty()) return;
+    const Connection existing = this->find(id);
+    if (!existing.valid() || existing.name == name) return;
+
+    const std::string unique = this->makeName(existing.provider, name);
+    {
+        std::lock_guard<std::mutex> lock(this->mutex);
+        for (auto& connection : this->connections) {
+            if (connection.id != id) continue;
+            connection.name = unique;
+            break;
+        }
+        this->saveLocked();
+    }
+}
+
+void ConnectionStore::remove(const std::string& id) {
+    Connection removed;
+    {
+        std::lock_guard<std::mutex> lock(this->mutex);
+        for (auto it = this->connections.begin(); it != this->connections.end();
+             ++it) {
+            if (it->id != id) continue;
+            removed = *it;
+            this->connections.erase(it);
+            break;
+        }
+        if (!removed.valid()) return;
+        this->saveLocked();
+    }
+
+    // Drop every credential of the account, so a later account reusing the
+    // service never starts from a stale cookie.
+    if (removed.provider == "smb") {
+        nxkit::AuthStore::instance().remove(smbKey(removed.id));
+        return;
+    }
+    if (const LegacyAccount* fields = findLegacyAccount(removed.provider)) {
+        CredentialStore store(removed.provider, removed.id);
+        for (const auto& field : fields->fields) store.remove(field.field);
     }
 }
 
@@ -192,7 +312,7 @@ void ConnectionStore::setSmbSignedOut(const std::string& id, bool signedOut) {
 }
 
 std::string ConnectionStore::nextIdLocked(
-    const std::string& provider) const {
+    const std::string& provider) {
     int next = 1;
     for (const auto& connection : this->connections) {
         if (connection.provider != provider) continue;
@@ -201,6 +321,15 @@ std::string ConnectionStore::nextIdLocked(
         const int value = atoi(connection.id.c_str() + provider.size());
         if (value >= next) next = value + 1;
     }
+    // Removed accounts leave no trace in the list, so the counter keeps their
+    // ids retired instead of recycling the credentials still stored for them.
+    const std::string seqKey = std::string(kKeySeqPrefix) + provider;
+    const std::string saved = nxkit::AuthStore::instance().get(seqKey);
+    if (!saved.empty()) {
+        const int value = atoi(saved.c_str()) + 1;
+        if (value > next) next = value;
+    }
+    nxkit::AuthStore::instance().set(seqKey, std::to_string(next));
     return provider + std::to_string(next);
 }
 
@@ -264,6 +393,29 @@ void ConnectionStore::migrateLegacySmb() {
     store.remove(kLegacyUser);
     store.remove(kLegacyPassword);
     store.remove(kLegacySignedOut);
+}
+
+void ConnectionStore::migrateLegacyDrives() {
+    nxkit::AuthStore& auth = nxkit::AuthStore::instance();
+    for (const auto& legacy : legacyAccounts()) {
+        bool hasData = false;
+        for (const auto& field : legacy.fields)
+            if (!auth.get(field.key).empty()) {
+                hasData = true;
+                break;
+            }
+        // Nothing stored, or the drive already has accounts: the old keys are
+        // either absent or superseded by the per-account ones.
+        if (!hasData || !this->byProvider(legacy.provider).empty()) continue;
+
+        const Connection connection = this->add(legacy.provider, legacy.label);
+        CredentialStore store(legacy.provider, connection.id);
+        for (const auto& field : legacy.fields) {
+            const std::string value = auth.get(field.key);
+            if (!value.empty()) store.set(field.field, value);
+            auth.remove(field.key);
+        }
+    }
 }
 
 }  // namespace cloud

@@ -217,13 +217,14 @@ public:
 /// Flat action row: label on the left, chevron on the right.
 class ActionTile : public brls::Box {
 public:
-    ActionTile(const std::string& title, std::function<void()> callback)
+    ActionTile(const std::string& title, std::function<void()> callback,
+               const std::string& detail = "")
         : callback(std::move(callback)) {
         brls::Theme theme = brls::Application::getTheme();
 
         this->setAxis(brls::Axis::ROW);
         this->setAlignItems(brls::AlignItems::CENTER);
-        this->setHeight(64);
+        this->setHeight(detail.empty() ? 64 : 72);
         this->setPadding(0, 24, 0, 24);
         this->setCornerRadius(16);
         this->setHighlightCornerRadius(16);
@@ -231,19 +232,39 @@ public:
         this->setBorderThickness(0);
         this->setFocusable(true);
 
+        brls::Box* texts = new brls::Box(brls::Axis::COLUMN);
+        texts->setGrow(1);
+        texts->setAlignItems(brls::AlignItems::FLEX_START);
+        texts->setJustifyContent(brls::JustifyContent::CENTER);
+
         this->title = new brls::Label();
         this->title->setText(title);
         this->title->setFontSize(18);
         this->title->setTextColor(theme["cloud/text"]);
         this->title->setHeight(24);
-        this->title->setGrow(1);
-        this->addView(this->title);
+        texts->addView(this->title);
+
+        // Optional second line: says what the row actually contains, so a
+        // bundled entry ("settings") does not need a separate screen to be
+        // discovered.
+        if (!detail.empty()) {
+            brls::Label* hint = new brls::Label();
+            hint->setText(detail);
+            hint->setFontSize(13);
+            hint->setTextColor(theme["cloud/text_secondary"]);
+            hint->setHeight(18);
+            hint->setMarginTop(2);
+            texts->addView(hint);
+        }
+
+        this->addView(texts);
 
         this->chevron = new brls::Label();
         this->chevron->setText("›");
         this->chevron->setFontSize(22);
         this->chevron->setTextColor(theme["cloud/text_secondary"]);
         this->chevron->setHeight(24);
+        this->chevron->setMarginLeft(16);
         this->addView(this->chevron);
 
         this->registerAction("cloud/profile/open"_i18n, brls::BUTTON_A,
@@ -472,10 +493,10 @@ void ProfilePage::build() {
     brls::Box* settingsRow = new brls::Box(brls::Axis::ROW);
     settingsRow->setMarginTop(16);
 
-    ActionTile* settingsTile =
-        new ActionTile("cloud/profile/settings"_i18n, [] {
-            brls::Application::pushActivity(new SettingsPage());
-        });
+    ActionTile* settingsTile = new ActionTile(
+        "cloud/profile/settings"_i18n,
+        [] { brls::Application::pushActivity(new SettingsPage()); },
+        "cloud/profile/settings_detail"_i18n);
     settingsTile->setWidth(0);
     settingsTile->setGrow(1);
     settingsRow->addView(settingsTile);
@@ -607,17 +628,19 @@ void ProfilePage::applyAccount() {
         this->loadAvatar(std::string());
         this->nicknameLabel->setText("cloud/profile/guest"_i18n);
         this->nicknameLabel->setTextColor(theme["cloud/text_secondary"]);
-        // The share name keeps the login button tied to a concrete account.
-        this->memberLabel->setText(
-            brls::getStr("cloud/profile/current_account", provider->name()));
-        this->memberLabel->setVisibility(isSmb ? brls::Visibility::VISIBLE
-                                               : brls::Visibility::GONE);
+        // The saved account keeps the login button tied to a concrete entry,
+        // which matters once a type holds several accounts.
+        this->memberLabel->setText(brls::getStr("cloud/profile/current_account",
+                                                this->accountLabel()));
+        this->memberLabel->setVisibility(brls::Visibility::VISIBLE);
         this->capacityBox->setVisibility(brls::Visibility::GONE);
         this->refreshTile->setVisibility(brls::Visibility::GONE);
         this->accountTile->setTitle(provider->kind() == "smb"
                                         ? "cloud/smb/configure"_i18n
                                     : provider->kind() == "webdav"
                                         ? "cloud/webdav/configure"_i18n
+                                    : provider->kind() == "jellyfin"
+                                        ? "cloud/jellyfin/configure"_i18n
                                         : "cloud/profile/login"_i18n);
         return;
     }
@@ -630,17 +653,34 @@ void ProfilePage::applyAccount() {
     this->nicknameLabel->setText(nickname);
     this->nicknameLabel->setTextColor(theme["cloud/text"]);
 
+    // Name the saved account after its nickname, so a switch list with several
+    // accounts of one service stays readable. Only the default name is
+    // replaced: a numbered or user named entry keeps what it has.
+    if (!isSmb && !this->account.nickname.empty()) {
+        const Connection saved =
+            ConnectionStore::instance().find(provider->connectionId());
+        if (saved.valid() && saved.name == provider->name())
+            ConnectionStore::instance().rename(saved.id,
+                                               this->account.nickname);
+    }
+
     if (isSmb) {
         // Shares are accounts: the subtitle names the saved account the
         // sign-in / sign-out button acts on.
         this->memberLabel->setText(
-            brls::getStr("cloud/profile/current_account", provider->name()));
+            brls::getStr("cloud/profile/current_account", this->accountLabel()));
         this->memberLabel->setVisibility(brls::Visibility::VISIBLE);
-    } else if (this->account.memberType.empty()) {
-        this->memberLabel->setVisibility(brls::Visibility::GONE);
-    } else {
+    } else if (!this->account.memberType.empty()) {
         this->memberLabel->setText(this->account.memberType);
         this->memberLabel->setVisibility(brls::Visibility::VISIBLE);
+    } else if (this->accountLabel() != nickname) {
+        // Several accounts of one service: name the active one, unless it is
+        // already the nickname above.
+        this->memberLabel->setText(
+            brls::getStr("cloud/profile/current_account", this->accountLabel()));
+        this->memberLabel->setVisibility(brls::Visibility::VISIBLE);
+    } else {
+        this->memberLabel->setVisibility(brls::Visibility::GONE);
     }
 
     if (this->account.totalCapacity > 0) {
@@ -658,6 +698,14 @@ void ProfilePage::applyAccount() {
     this->refreshTile->setVisibility(isSmb ? brls::Visibility::GONE
                                            : brls::Visibility::VISIBLE);
     this->accountTile->setTitle("cloud/profile/logout"_i18n);
+}
+
+std::string ProfilePage::accountLabel() const {
+    auto provider = DriveManager::instance().current();
+    if (!provider) return std::string();
+    const Connection saved =
+        ConnectionStore::instance().find(provider->connectionId());
+    return saved.valid() ? saved.name : provider->name();
 }
 
 void ProfilePage::loadAvatar(const std::string& rawUrl) {
@@ -689,13 +737,15 @@ void ProfilePage::logout() {
     auto provider = DriveManager::instance().current();
     if (!provider) return;
 
-    // The SMB share / WebDAV account has no QR step: signing out means
-    // configuring the connection again, so it must not talk about scanning a
-    // code.
+    // The SMB share / WebDAV / Jellyfin account has no QR step: signing out
+    // means configuring the connection again, so it must not talk about
+    // scanning a code.
     std::string confirm = provider->kind() == "smb"
                               ? "cloud/smb/logout_confirm"_i18n
                           : provider->kind() == "webdav"
                               ? "cloud/webdav/logout_confirm"_i18n
+                          : provider->kind() == "jellyfin"
+                              ? "cloud/jellyfin/logout_confirm"_i18n
                               : "cloud/profile/logout_confirm"_i18n;
     brls::Dialog* dialog = new brls::Dialog(confirm);
     dialog->addButton("cloud/files/action/cancel"_i18n, []() {});
@@ -719,8 +769,8 @@ void showProviderPicker(std::function<void()> onChanged) {
 
     // One entry per drive type: saved SMB shares are accounts of "smb" and are
     // picked from the account list instead of cluttering this menu.
-    static const char* kinds[] = {"quark", "aliyun", "115",
-                                  "baidu", "smb",   "webdav"};
+    static const char* kinds[] = {"quark", "aliyun", "115",      "baidu",
+                                  "smb",   "webdav", "jellyfin"};
     std::vector<std::string> names;
     std::vector<std::shared_ptr<DriveProvider>> targets;
     auto current = manager.current();
@@ -766,61 +816,70 @@ void ProfilePage::openAccountPicker() {
     auto current = manager.current();
     if (!current) return;
 
+    const std::string kind = current->kind();
+    const std::string currentId = current->connectionId();
+
     std::vector<std::string> names;
-    // Provider id per row; rows without an id are the "add account" action.
+    // Connection id per row; the "add account" row below has none.
     std::vector<std::string> ids;
     int selected = 0;
 
     const std::string notLoggedIn = "cloud/profile/not_logged_in"_i18n;
-    if (current->kind() == "smb") {
-        const auto connections = ConnectionStore::instance().byProvider("smb");
-        for (size_t i = 0; i < connections.size(); i++) {
-            // Each share is an account; its sign-in state is part of the row,
-            // so switching to a signed-out share is not a surprise.
-            const bool signedOut =
-                ConnectionStore::instance().smbSignedOut(connections[i].id);
+    for (const auto& connection : ConnectionStore::instance().byProvider(kind)) {
+        auto provider = manager.find(kind + ":" + connection.id);
+        // The sign-in state is part of the row, so switching to a signed-out
+        // account is not a surprise.
+        const bool signedIn = provider && provider->isLoggedIn();
+
+        std::string label = connection.name;
+        if (kind == "smb") {
             // A browse connection stores no share: label it with the server
             // instead of the share name it was created from.
             const SmbConfig saved =
-                ConnectionStore::instance().smbConfig(connections[i].id);
-            const std::string label =
-                saved.share.empty() && !saved.server.empty()
-                    ? saved.server
-                    : connections[i].name;
-            names.push_back("smb:" + label +
-                            (signedOut ? notLoggedIn : std::string()));
-            ids.push_back("smb:" + connections[i].id);
-            if (ids.back() == current->id()) selected = (int)i;
+                ConnectionStore::instance().smbConfig(connection.id);
+            if (saved.share.empty() && !saved.server.empty())
+                label = saved.server;
+        } else if (connection.id == currentId && this->loggedIn &&
+                   !this->account.nickname.empty()) {
+            label = this->account.nickname;
         }
-    } else {
-        // Cloud drives hold a single account: show it, logged in or not.
-        std::string label = this->loggedIn && !this->account.nickname.empty()
-                                ? this->account.nickname
-                                : current->name();
-        if (!this->loggedIn) label += notLoggedIn;
+        if (!signedIn) label += notLoggedIn;
+
         names.push_back(label);
-        ids.push_back(current->id());
+        ids.push_back(connection.id);
+        if (connection.id == currentId) selected = (int)names.size() - 1;
     }
     names.push_back("cloud/profile/add_account"_i18n);
 
     brls::Dropdown* dropdown = new brls::Dropdown(
         "cloud/profile/switch_account"_i18n, names,
-        [ids](int choice) {
+        [ids, kind](int choice) {
             if (choice < 0 || choice >= (int)ids.size()) return;
             auto& mgr = DriveManager::instance();
-            if (mgr.current() && mgr.current()->id() == ids[choice]) return;
-            mgr.setCurrent(ids[choice]);
+            const std::string target = kind + ":" + ids[choice];
+            if (mgr.current() && mgr.current()->id() == target) return;
+            mgr.setCurrent(target);
             refreshProviderBadge();
         },
         selected,
-        [this, alive = this->alive, current, ids](int choice) {
+        [this, alive = this->alive, current, ids, kind](int choice) {
             if (!*alive) return;
             if (choice != (int)ids.size()) return;
-            // The account list is scoped to this drive type.
-            if (current->kind() == "smb")
+            // A share brings its own form; the other drives get a fresh account
+            // so signing in never overwrites the one already saved.
+            if (kind == "smb") {
                 openSmbForm();
-            else
-                brls::Application::pushActivity(new LoginPage());
+                return;
+            }
+            auto& mgr = DriveManager::instance();
+            const std::string previousId =
+                current ? current->id() : std::string();
+            const Connection created = ConnectionStore::instance().add(
+                kind, current ? current->name() : kind);
+            mgr.reloadConnections();
+            mgr.setCurrent(kind + ":" + created.id);
+            refreshProviderBadge();
+            brls::Application::pushActivity(new LoginPage(true, previousId));
         });
     brls::Application::pushActivity(new brls::Activity(dropdown));
 }

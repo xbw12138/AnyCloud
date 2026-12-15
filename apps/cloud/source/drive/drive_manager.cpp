@@ -4,12 +4,13 @@
 
 #include "cloud/drive/drive_manager.hpp"
 
-#include <algorithm>
+#include <utility>
 
 #include "cloud/drive/aliyun_drive.hpp"
 #include "cloud/drive/baidu_drive.hpp"
 #include "cloud/drive/connection_store.hpp"
 #include "cloud/drive/drive115.hpp"
+#include "cloud/drive/jellyfin_drive.hpp"
 #include "cloud/drive/quark_drive.hpp"
 #include "cloud/drive/smb_bridge.hpp"
 #include "cloud/drive/smb_drive.hpp"
@@ -20,8 +21,40 @@ namespace cloud {
 
 namespace {
 
-/// Prefix of a saved share's provider id ("smb:<connection>").
-const char* kSmbIdPrefix = "smb:";
+struct KindEntry {
+    const char* kind;
+    const char* label;
+};
+
+/// Drive types in tab order. Every type keeps at least one account, otherwise
+/// its login form would have no connection to write the credentials to.
+const KindEntry kKinds[] = {
+    {"quark", "夸克网盘"},
+    {"aliyun", "阿里云盘"},
+    {"115", "115网盘"},
+    {"baidu", "百度网盘"},
+    {"smb", "网络邻居(smb)"},
+    {"webdav", "WebDAV"},
+    {"jellyfin", "Jellyfin / Emby"},
+};
+
+std::shared_ptr<DriveProvider> createProvider(const Connection& connection) {
+    const std::string& kind = connection.provider;
+    if (kind == "quark") return std::make_shared<QuarkDrive>(connection);
+    if (kind == "aliyun") return std::make_shared<AliyunDrive>(connection);
+    if (kind == "115") return std::make_shared<Drive115>(connection);
+    if (kind == "baidu") return std::make_shared<BaiduDrive>(connection);
+    if (kind == "smb") return std::make_shared<SmbDrive>(connection);
+    if (kind == "webdav") return std::make_shared<WebDavDrive>(connection);
+    if (kind == "jellyfin") return std::make_shared<JellyfinDrive>(connection);
+    return nullptr;
+}
+
+/// Last account used for one drive type, so switching back to a type lands on
+/// the account the user picked instead of the first one.
+std::string activeKey(const std::string& kind) {
+    return "cloud.active_kind." + kind;
+}
 
 }  // namespace
 
@@ -30,24 +63,15 @@ DriveManager& DriveManager::instance() {
     return manager;
 }
 
-void DriveManager::registerProvider(std::shared_ptr<DriveProvider> provider) {
-    providerList.push_back(std::move(provider));
-}
-
 void DriveManager::setCurrent(const std::string& id) {
     for (auto& provider : providerList) {
-        if (provider->id() == id) {
-            active = provider;
-            switchGeneration++;
-            nxkit::AuthStore& store = nxkit::AuthStore::instance();
-            store.set("cloud.active_provider", provider->id());
-            if (provider->kind() == "smb")
-                store.set("cloud.active_connection",
-                          provider->id().substr(std::string(kSmbIdPrefix).size()));
-            else
-                store.remove("cloud.active_connection");
-            return;
-        }
+        if (provider->id() != id) continue;
+        active = provider;
+        switchGeneration++;
+        nxkit::AuthStore& store = nxkit::AuthStore::instance();
+        store.set("cloud.active_provider", provider->id());
+        store.set(activeKey(provider->kind()), provider->id());
+        return;
     }
 }
 
@@ -55,12 +79,9 @@ std::shared_ptr<DriveProvider> DriveManager::find(const std::string& id) const {
     if (id.empty()) return nullptr;
     for (const auto& provider : providerList)
         if (provider->id() == id) return provider;
-    // Records written before several shares were supported stored the bare
-    // type as the provider id.
-    if (id == "smb") {
-        for (const auto& provider : providerList)
-            if (provider->kind() == "smb") return provider;
-    }
+    // Records written before drives kept several accounts stored the bare type
+    // as the provider id, e.g. "quark" instead of "quark:quark1".
+    if (id.find(':') == std::string::npos) return findKind(id);
     return nullptr;
 }
 
@@ -78,44 +99,31 @@ std::shared_ptr<DriveProvider> DriveManager::findKind(
     const std::string& kind) const {
     if (kind.empty()) return nullptr;
     if (active && active->kind() == kind) return active;
-    // Land on the share the user picked last instead of the first one.
-    if (kind == "smb") {
-        const std::string saved =
-            nxkit::AuthStore::instance().get("cloud.active_connection");
-        if (!saved.empty()) {
-            const std::string id = std::string(kSmbIdPrefix) + saved;
-            for (const auto& provider : providerList)
-                if (provider->id() == id) return provider;
-        }
-    }
+    // Land on the account the user picked last instead of the first one.
+    const std::string saved =
+        nxkit::AuthStore::instance().get(activeKey(kind));
+    if (!saved.empty())
+        for (const auto& provider : providerList)
+            if (provider->id() == saved) return provider;
     for (const auto& provider : providerList)
         if (provider->kind() == kind) return provider;
     return nullptr;
 }
 
 void DriveManager::init() {
-    registerProvider(std::make_shared<QuarkDrive>());
-    registerProvider(std::make_shared<AliyunDrive>());
-    registerProvider(std::make_shared<Drive115>());
-    registerProvider(std::make_shared<BaiduDrive>());
-    // Every saved share is its own provider, named after the connection.
-    for (const auto& connection : ConnectionStore::instance().byProvider("smb"))
-        registerProvider(std::make_shared<SmbDrive>(connection));
-    registerProvider(std::make_shared<WebDavDrive>());
-    for (auto& provider : providerList) provider->loadCredentials();
-
-    // Keep the drive the user picked last time.
-    nxkit::AuthStore& store = nxkit::AuthStore::instance();
-    if (auto provider = find(store.get("cloud.active_provider")))
-        setCurrent(provider->id());
-    else if (auto provider =
-                 find(std::string(kSmbIdPrefix) +
-                      store.get("cloud.active_connection")))
-        setCurrent(provider->id());
-    if (!active && !providerList.empty()) active = providerList.front();
+    // Every drive type needs an account before a provider can be built for it.
+    // Shares are the exception: without a saved server the picker offers the
+    // form itself, so an empty "smb" entry would only be clutter.
+    auto& connections = ConnectionStore::instance();
+    for (const auto& entry : kKinds) {
+        if (std::string(entry.kind) == "smb") continue;
+        if (connections.byProvider(entry.kind).empty())
+            connections.add(entry.kind, entry.label);
+    }
+    this->rebuild();
 }
 
-void DriveManager::reloadConnections() {
+void DriveManager::rebuild() {
     const std::string activeId = active ? active->id() : std::string();
 
     // Drop the credentials of the shares that are about to be rebuilt, so a
@@ -125,37 +133,26 @@ void DriveManager::reloadConnections() {
             SmbBridge::instance().removeConfig(smb->connectionId());
     }
 
-    providerList.erase(
-        std::remove_if(providerList.begin(), providerList.end(),
-                       [](const std::shared_ptr<DriveProvider>& provider) {
-                           return provider->kind() == "smb";
-                       }),
-        providerList.end());
-
-    std::vector<std::shared_ptr<DriveProvider>> shares;
-    for (const auto& connection : ConnectionStore::instance().byProvider("smb")) {
-        auto drive = std::make_shared<SmbDrive>(connection);
-        drive->loadCredentials();
-        shares.push_back(drive);
-    }
-    // Keep the original tab order: shares sit between Baidu and WebDAV.
-    auto position = providerList.end();
-    for (auto it = providerList.begin(); it != providerList.end(); ++it) {
-        if ((*it)->kind() == "webdav") {
-            position = it;
-            break;
+    providerList.clear();
+    auto& connections = ConnectionStore::instance();
+    for (const auto& entry : kKinds) {
+        for (const auto& connection : connections.byProvider(entry.kind)) {
+            auto provider = createProvider(connection);
+            if (!provider) continue;
+            provider->loadCredentials();
+            providerList.push_back(std::move(provider));
         }
     }
-    providerList.insert(position, shares.begin(), shares.end());
 
     active.reset();
     for (auto& provider : providerList)
         if (provider->id() == activeId) active = provider;
     if (!active)
-        active = find(std::string(kSmbIdPrefix) +
-                      nxkit::AuthStore::instance().get("cloud.active_connection"));
+        active = find(nxkit::AuthStore::instance().get("cloud.active_provider"));
     if (!active && !providerList.empty()) active = providerList.front();
     switchGeneration++;
 }
+
+void DriveManager::reloadConnections() { this->rebuild(); }
 
 }  // namespace cloud

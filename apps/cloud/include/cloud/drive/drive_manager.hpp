@@ -17,7 +17,6 @@ class DriveManager {
 public:
     static DriveManager& instance();
 
-    void registerProvider(std::shared_ptr<DriveProvider> provider);
     std::vector<std::shared_ptr<DriveProvider>>& providers() { return providerList; }
 
     /// The active provider, never null after init() (defaults to Quark).
@@ -38,12 +37,14 @@ public:
     /// Registers built-in providers and loads their credentials.
     void init();
 
-    /// Rebuilds the SMB providers from the saved connections, keeping the
-    /// active share when it still exists.
+    /// Rebuilds every provider from the saved connections, keeping the active
+    /// account when it still exists.
     void reloadConnections();
 
 private:
     DriveManager() = default;
+
+    void rebuild();
 
     std::vector<std::shared_ptr<DriveProvider>> providerList;
     std::shared_ptr<DriveProvider> active;

@@ -155,20 +155,20 @@ std::string apiError(const json& root) {
 
 }  // namespace
 
-AliyunDrive::AliyunDrive() = default;
+AliyunDrive::AliyunDrive(const Connection& connection)
+    : connection(connection), store("aliyun", connection.id) {}
 
 // -----------------------------------------------------------------------------
 // Credentials
 // -----------------------------------------------------------------------------
 
 void AliyunDrive::loadCredentials() {
-    auto& store = nxkit::AuthStore::instance();
     std::lock_guard<std::mutex> lock(mutex);
-    refreshToken = store.get("cloud.aliyun.refresh_token");
-    accessToken = store.get("cloud.aliyun.access_token");
-    driveId = store.get("cloud.aliyun.drive_id");
-    nickname = store.get("cloud.aliyun.nickname");
-    std::string expires = store.get("cloud.aliyun.expires_at");
+    refreshToken = this->store.get("refresh_token");
+    accessToken = this->store.get("access_token");
+    driveId = this->store.get("drive_id");
+    nickname = this->store.get("nickname");
+    std::string expires = this->store.get("expires_at");
     expiresAt = expires.empty() ? 0 : std::stoll(expires);
 }
 
@@ -197,13 +197,10 @@ void AliyunDrive::saveSession(const std::string& access,
         savedDrive = driveId;
         savedExpires = expiresAt;
     }
-    auto& store = nxkit::AuthStore::instance();
-    if (!savedAccess.empty())
-        store.set("cloud.aliyun.access_token", savedAccess);
-    if (!savedRefresh.empty())
-        store.set("cloud.aliyun.refresh_token", savedRefresh);
-    store.set("cloud.aliyun.expires_at", std::to_string(savedExpires));
-    if (!savedDrive.empty()) store.set("cloud.aliyun.drive_id", savedDrive);
+    if (!savedAccess.empty()) this->store.set("access_token", savedAccess);
+    if (!savedRefresh.empty()) this->store.set("refresh_token", savedRefresh);
+    this->store.set("expires_at", std::to_string(savedExpires));
+    if (!savedDrive.empty()) this->store.set("drive_id", savedDrive);
 }
 
 void AliyunDrive::clearSession() {
@@ -216,12 +213,11 @@ void AliyunDrive::clearSession() {
         markers.clear();
         loadedCounts.clear();
     }
-    auto& store = nxkit::AuthStore::instance();
-    store.remove("cloud.aliyun.refresh_token");
-    store.remove("cloud.aliyun.access_token");
-    store.remove("cloud.aliyun.expires_at");
-    store.remove("cloud.aliyun.drive_id");
-    store.remove("cloud.aliyun.nickname");
+    this->store.remove("refresh_token");
+    this->store.remove("access_token");
+    this->store.remove("expires_at");
+    this->store.remove("drive_id");
+    this->store.remove("nickname");
 }
 
 std::string AliyunDrive::tokenValue() {
@@ -435,7 +431,7 @@ void AliyunDrive::qrPoll(
                 std::lock_guard<std::mutex> lock(mutex);
                 nickname = nick;
             }
-            nxkit::AuthStore::instance().set("cloud.aliyun.nickname", nick);
+            this->store.set("nickname", nick);
         }
         refreshIdentity(access);
         netDebugLog("aliyun: login stored");
@@ -467,13 +463,13 @@ void AliyunDrive::refreshIdentity(const std::string& token) {
     std::string drive = root.value("default_drive_id", "");
     if (drive.empty()) drive = root.value("resource_drive_id", "");
 
-    auto& store = nxkit::AuthStore::instance();
+    auto& store = this->store;
     {
         std::lock_guard<std::mutex> lock(mutex);
         if (!name.empty()) nickname = name;
         if (!drive.empty()) driveId = drive;
-        if (!name.empty()) store.set("cloud.aliyun.nickname", nickname);
-        if (!drive.empty()) store.set("cloud.aliyun.drive_id", driveId);
+        if (!name.empty()) store.set("nickname", nickname);
+        if (!drive.empty()) store.set("drive_id", driveId);
     }
     netDebugLog("aliyun: identity name=" + name + " drive=" + drive);
 }

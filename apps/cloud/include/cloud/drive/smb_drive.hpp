@@ -36,9 +36,6 @@ public:
     }
     std::string rootId() const override { return "/"; }
 
-    /// Saved connection this drive belongs to.
-    const std::string& connectionId() const { return connection.id; }
-
     void loadCredentials() override;
     bool isLoggedIn() const override;
     void logout() override;

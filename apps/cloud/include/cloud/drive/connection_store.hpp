@@ -9,20 +9,45 @@
 #include <vector>
 
 #include "cloud/drive/smb_session.hpp"
+#include "nxkit/auth_store.hpp"
 
 namespace cloud {
 
-/// One saved account. Cloud drives keep a single implicit account, SMB shares
-/// are stored here (one entry per server/share pair).
+/// One saved account. Every drive (cloud, network share, media server) keeps
+/// one entry per account, so several accounts of the same service can be
+/// switched between without overwriting each other.
 struct Connection {
-    /// Stable and unique, used inside the provider id ("smb:<id>").
+    /// Stable and unique, used inside the provider id ("quark:<id>").
     std::string id;
     /// Provider kind, e.g. "smb".
     std::string provider;
-    /// Display name, e.g. the share name.
+    /// Display name, e.g. the share name or the account name.
     std::string name;
 
     bool valid() const { return !id.empty() && !provider.empty(); }
+};
+
+/// Credentials of one saved account. Fields are namespaced by the connection,
+/// so two accounts of the same service keep separate cookies / tokens:
+///   cloud.conn.<provider>.<id>.<field>
+class CredentialStore {
+public:
+    CredentialStore() = default;
+    CredentialStore(const std::string& provider, const std::string& connectionId)
+        : prefix("cloud.conn." + provider + "." + connectionId + ".") {}
+
+    std::string get(const std::string& field) const {
+        return nxkit::AuthStore::instance().get(this->prefix + field);
+    }
+    void set(const std::string& field, const std::string& value) const {
+        nxkit::AuthStore::instance().set(this->prefix + field, value);
+    }
+    void remove(const std::string& field) const {
+        nxkit::AuthStore::instance().remove(this->prefix + field);
+    }
+
+private:
+    std::string prefix;
 };
 
 /// Persists saved connections and their credentials in Config (AuthStore).
@@ -41,6 +66,14 @@ public:
     std::vector<Connection> byProvider(const std::string& provider) const;
     /// Invalid Connection when the id is unknown.
     Connection find(const std::string& id) const;
+
+    /// Adds an account of any provider, without credentials. `name` falls back
+    /// to the provider name; duplicate names get " (2)" ... appended.
+    Connection add(const std::string& provider, const std::string& name);
+    /// Renames an account, keeping the name unique inside the provider.
+    void rename(const std::string& id, const std::string& name);
+    /// Forgets an account and every credential stored for it.
+    void remove(const std::string& id);
 
     /// Adds an SMB share. An empty name falls back to the share / server name,
     /// duplicate names get " (2)" ... appended.
@@ -64,8 +97,11 @@ private:
     void saveLocked() const;
     /// Turns the single old cloud.smb.* share into a saved connection.
     void migrateLegacySmb();
+    /// Turns every single-account cloud drive's old keys into its first
+    /// connection, so an update keeps the account that was already signed in.
+    void migrateLegacyDrives();
 
-    std::string nextIdLocked(const std::string& provider) const;
+    std::string nextIdLocked(const std::string& provider);
 
     mutable std::mutex mutex;
     std::vector<Connection> connections;

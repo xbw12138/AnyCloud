@@ -16,13 +16,6 @@ namespace cloud {
 
 namespace {
 
-const char* kKeyUrl = "cloud.webdav.url";
-const char* kKeyUser = "cloud.webdav.user";
-const char* kKeyPassword = "cloud.webdav.password";
-/// Set when the user signs out. The address stays in the store so the form can
-/// prefill it, but the drive counts as signed out until the user connects.
-const char* kKeySignedOut = "cloud.webdav.signed_out";
-
 std::string lowerCase(const std::string& text) {
     std::string out = text;
     std::transform(out.begin(), out.end(), out.begin(),
@@ -38,6 +31,9 @@ bool entryLess(const WebDavEntry& left, const WebDavEntry& right) {
 
 }  // namespace
 
+WebDavDrive::WebDavDrive(const Connection& connection)
+    : connection(connection), store("webdav", connection.id) {}
+
 WebDavConfig WebDavDrive::config() const {
     std::lock_guard<std::mutex> lock(this->mutex);
     return this->credentials;
@@ -51,12 +47,13 @@ bool WebDavDrive::isLoggedIn() const {
 std::string WebDavDrive::loginError() const { return "not logged in"; }
 
 void WebDavDrive::loadCredentials() {
-    nxkit::AuthStore& store = nxkit::AuthStore::instance();
     WebDavConfig config;
-    config.url = webDavNormalizeUrl(store.get(kKeyUrl));
-    config.user = store.get(kKeyUser);
-    config.password = store.get(kKeyPassword);
-    const bool signedOut = store.get(kKeySignedOut) == "1";
+    config.url = webDavNormalizeUrl(this->store.get("url"));
+    config.user = this->store.get("user");
+    config.password = this->store.get("password");
+    // Set when the user signs out: the address stays so the form can prefill
+    // it, but the drive counts as signed out until the user connects.
+    const bool signedOut = this->store.get("signed_out") == "1";
 
     std::lock_guard<std::mutex> lock(this->mutex);
     this->credentials = config;
@@ -68,11 +65,10 @@ void WebDavDrive::applyConfig(const WebDavConfig& config) {
     normalized.url = webDavNormalizeUrl(config.url);
     normalized.user = config.user;
 
-    nxkit::AuthStore& store = nxkit::AuthStore::instance();
-    store.set(kKeyUrl, normalized.url);
-    store.set(kKeyUser, normalized.user);
-    store.set(kKeyPassword, normalized.password);
-    store.remove(kKeySignedOut);
+    this->store.set("url", normalized.url);
+    this->store.set("user", normalized.user);
+    this->store.set("password", normalized.password);
+    this->store.remove("signed_out");
 
     std::lock_guard<std::mutex> lock(this->mutex);
     this->credentials = normalized;
@@ -83,7 +79,7 @@ void WebDavDrive::logout() {
     // Keep the address and account so the form comes back filled in; only the
     // session ends and the stored "signed out" marker keeps it that way after
     // a restart.
-    nxkit::AuthStore::instance().set(kKeySignedOut, "1");
+    this->store.set("signed_out", "1");
     std::lock_guard<std::mutex> lock(this->mutex);
     this->configured = false;
 }

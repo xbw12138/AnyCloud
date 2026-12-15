@@ -101,12 +101,13 @@ WebDavLoginView::WebDavLoginView() {
     title->setHorizontalAlign(brls::HorizontalAlign::CENTER);
     this->addView(title);
 
-    // Reuse the stored account when the user opens the form again.
+    // Reuse the stored account when the user opens the form again. The active
+    // connection is the one the form edits, so it wins over the first one.
     auto provider = std::dynamic_pointer_cast<WebDavDrive>(
-        DriveManager::instance().find("webdav"));
+        DriveManager::instance().current());
     if (!provider)
         provider = std::dynamic_pointer_cast<WebDavDrive>(
-            DriveManager::instance().current());
+            DriveManager::instance().find("webdav"));
     if (provider) this->form = provider->config();
 
     this->addField(Url, "cloud/webdav/url"_i18n, "cloud/webdav/url_value"_i18n);

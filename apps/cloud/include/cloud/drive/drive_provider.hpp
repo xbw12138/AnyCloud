@@ -70,9 +70,17 @@ class DriveProvider {
 public:
     virtual ~DriveProvider() = default;
 
-    /// Stable identifier used in config keys, e.g. "quark" (or
+    /// Stable identifier used in config keys, e.g. "quark:quark1" (or
     /// "smb:<connection>" for a saved share).
     virtual std::string id() const = 0;
+    /// Id of the saved account behind this instance, "" when it has none.
+    /// Account backed drives use "<kind>:<connectionId>" as their id.
+    std::string connectionId() const {
+        const std::string value = this->id();
+        const size_t pos = value.find(':');
+        return pos == std::string::npos ? std::string()
+                                        : value.substr(pos + 1);
+    }
     /// Drive type shared by every account of the same service, e.g. "smb".
     /// The drive picker lists one entry per kind.
     virtual std::string kind() const { return id(); }

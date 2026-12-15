@@ -9,10 +9,12 @@
 
 #include <cstdio>
 
+#include "cloud/drive/connection_store.hpp"
 #include "cloud/drive/drive_manager.hpp"
 #include "cloud/drive/smb_drive.hpp"
 #include "cloud/pages/smb_login_view.hpp"
 #include "cloud/pages/webdav_login_view.hpp"
+#include "cloud/pages/jellyfin_login_view.hpp"
 #include "cloud/ui/now_playing_overlay.hpp"
 #include "cloud/util/error_log.hpp"
 #include "nxkit/http_client.hpp"
@@ -30,9 +32,9 @@ const int kPollPeriodMs = 1500;
 /// carry "网盘", while the apps are simply 夸克 / 百度网盘 / 阿里云盘 / 115.
 std::string qrAppName(const std::shared_ptr<DriveProvider>& provider) {
     if (!provider) return std::string();
-    const std::string id = provider->id();
-    if (id == "quark") return "夸克";
-    if (id == "115") return "115";
+    const std::string kind = provider->kind();
+    if (kind == "quark") return "夸克";
+    if (kind == "115") return "115";
     return provider->name();
 }
 
@@ -61,19 +63,27 @@ private:
 
 }  // namespace
 
-LoginPage::LoginPage() {}
+LoginPage::LoginPage(bool newAccount, const std::string& fallbackId)
+    : newAccount(newAccount), fallbackId(fallbackId) {}
 
 brls::View* LoginPage::createContentView() {
-    // SMB / WebDAV have no QR code: their forms play the role of the scan step.
+    // SMB / WebDAV / Jellyfin have no QR code: their forms play the role of
+    // the scan step.
     auto provider = DriveManager::instance().current();
-    if (provider &&
-        (provider->kind() == "smb" || provider->kind() == "webdav")) {
+    if (provider) {
+        this->kind = provider->kind();
+        this->connectionId = provider->connectionId();
+    }
+    if (provider && (provider->kind() == "smb" || provider->kind() == "webdav" ||
+                     provider->kind() == "jellyfin")) {
         brls::Box* page = new brls::Box(brls::Axis::COLUMN);
         page->setGrow(1);
         page->setAlignItems(brls::AlignItems::CENTER);
         page->setJustifyContent(brls::JustifyContent::CENTER);
         if (provider->kind() == "webdav") {
             page->addView(new WebDavLoginView());
+        } else if (provider->kind() == "jellyfin") {
+            page->addView(new JellyfinLoginView());
         } else {
             // Edit the share the user is currently on.
             std::string connectionId;
@@ -122,6 +132,20 @@ brls::View* LoginPage::createContentView() {
 LoginPage::~LoginPage() {
     *this->alive = false;
     this->stopPolling();
+
+    // An account created for "add account" only stays when the sign-in went
+    // through; backing out of the form leaves no empty entry behind.
+    if (!this->newAccount) return;
+    auto& manager = DriveManager::instance();
+    auto provider = manager.current();
+    if (!provider || provider->kind() != this->kind ||
+        provider->connectionId() != this->connectionId)
+        return;
+    if (provider->isLoggedIn()) return;
+
+    ConnectionStore::instance().remove(this->connectionId);
+    manager.reloadConnections();
+    if (!this->fallbackId.empty()) manager.setCurrent(this->fallbackId);
 }
 
 void LoginPage::requestQr() {

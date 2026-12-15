@@ -122,7 +122,8 @@ const char* kProApiBase = "https://proapi.115.com";
 
 }  // namespace
 
-Drive115::Drive115() {
+Drive115::Drive115(const Connection& connection)
+    : connection(connection), store("115", connection.id) {
     http.setTimeout(20000);
     // The web API rejects requests without a browser identity (405 for some
     // endpoints), so every call carries the same headers as the website.
@@ -132,7 +133,7 @@ Drive115::Drive115() {
 
 void Drive115::loadCredentials() {
     std::lock_guard<std::mutex> lock(cookieMutex);
-    http.setCookie(nxkit::AuthStore::instance().get("cloud.115.cookie"));
+    http.setCookie(this->store.get("cookie"));
 }
 
 bool Drive115::isLoggedIn() const {
@@ -146,13 +147,13 @@ void Drive115::logout() {
         http.setCookie("");
         pickCodes.clear();
     }
-    nxkit::AuthStore::instance().remove("cloud.115.cookie");
-    nxkit::AuthStore::instance().remove("cloud.115.nickname");
+    this->store.remove("cookie");
+    this->store.remove("nickname");
 }
 
 void Drive115::saveCookie() {
     std::lock_guard<std::mutex> lock(cookieMutex);
-    nxkit::AuthStore::instance().set("cloud.115.cookie", http.cookie());
+    this->store.set("cookie", http.cookie());
 }
 
 void Drive115::mergeResponseCookies(const nxkit::HttpResult& result) {
@@ -164,7 +165,7 @@ void Drive115::mergeResponseCookies(const nxkit::HttpResult& result) {
         if (merged == http.cookie()) return;
         http.setCookie(merged);
     }
-    nxkit::AuthStore::instance().set("cloud.115.cookie", merged);
+    this->store.set("cookie", merged);
 }
 
 std::string Drive115::playbackHeaders() const {
@@ -354,8 +355,7 @@ void Drive115::accountInfo(
                               *info);
                       }
                       if (!info->nickname.empty())
-                          nxkit::AuthStore::instance().set(
-                              "cloud.115.nickname", info->nickname);
+                          this->store.set("nickname", info->nickname);
                       finish();
                   });
 

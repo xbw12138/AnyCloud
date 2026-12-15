@@ -27,6 +27,7 @@
 #include "cloud/pages/local_dir_page.hpp"
 #include "cloud/pages/local_file_picker.hpp"
 #include "cloud/pages/sd_file_page.hpp"
+#include "cloud/pages/save_backup_page.hpp"
 #include "cloud/pages/screenshot_page.hpp"
 #include "cloud/pages/tv_page.hpp"
 #include "cloud/ui/now_playing_overlay.hpp"
@@ -1318,6 +1319,16 @@ brls::View* SettingsPage::createContentView() {
         }));
 
     content->addView(general);
+
+    // --- Game saves ---------------------------------------------------------
+    content->addView(sectionLabel("cloud/settings/section_saves"_i18n));
+
+    brls::Box* saves = card();
+    saves->addView(new ActionRow(
+        "cloud/settings/save_backup"_i18n, "", [] {
+            brls::Application::pushActivity(new SaveBackupPage());
+        }));
+    content->addView(saves);
 
     // --- Diagnostics --------------------------------------------------------
     content->addView(sectionLabel("cloud/settings/section_diagnostics"_i18n));

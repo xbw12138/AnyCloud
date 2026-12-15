@@ -6,7 +6,6 @@
 
 #include <sys/stat.h>
 #include <unistd.h>
-#include <zlib.h>
 
 #include <nlohmann/json.hpp>
 
@@ -22,6 +21,7 @@
 #include "cloud/drive/recent_store.hpp"
 #include "cloud/drive/favorites_store.hpp"
 #include "cloud/util/zip_extract.hpp"
+#include "cloud/util/zip_writer.hpp"
 #include "nxkit/config.hpp"
 #include "nxkit/paths.hpp"
 
@@ -59,104 +59,6 @@ std::string sourcePath(const std::string& name) {
         return path.empty() ? nxkit::dataPath(name) : path;
     }
     return nxkit::dataPath(name);
-}
-
-void put16(FILE* file, uint16_t value) {
-    unsigned char bytes[2] = {(unsigned char)(value & 0xFF),
-                              (unsigned char)((value >> 8) & 0xFF)};
-    fwrite(bytes, 1, 2, file);
-}
-
-void put32(FILE* file, uint32_t value) {
-    unsigned char bytes[4] = {(unsigned char)(value & 0xFF),
-                              (unsigned char)((value >> 8) & 0xFF),
-                              (unsigned char)((value >> 16) & 0xFF),
-                              (unsigned char)((value >> 24) & 0xFF)};
-    fwrite(bytes, 1, 4, file);
-}
-
-void put64(FILE* file, uint64_t value) {
-    put32(file, (uint32_t)(value & 0xFFFFFFFF));
-    put32(file, (uint32_t)(value >> 32));
-}
-
-struct ZipItem {
-    std::string name;
-    std::string data;
-    uint32_t crc = 0;
-    uint64_t offset = 0;
-};
-
-/// Writes a minimal zip archive with the "stored" method. The extractor on
-/// both the console and a PC accept it; no compression is needed for a few KB
-/// of JSON.
-bool writeZip(const std::string& path, std::vector<ZipItem>& items) {
-    FILE* file = fopen(path.c_str(), "wb");
-    if (!file) return false;
-
-    const time_t now = time(nullptr);
-    struct tm tmv {};
-    localtime_r(&now, &tmv);
-    const uint16_t dosTime = (uint16_t)((tmv.tm_hour << 11) |
-                                        (tmv.tm_min << 5) | (tmv.tm_sec / 2));
-    const uint16_t dosDate = (uint16_t)(((tmv.tm_year - 80) << 9) |
-                                        ((tmv.tm_mon + 1) << 5) | tmv.tm_mday);
-
-    for (auto& item : items) {
-        item.offset = (uint64_t)ftello(file);
-        item.crc = (uint32_t)crc32(0, (const Bytef*)item.data.data(),
-                                   (uInt)item.data.size());
-
-        put32(file, 0x04034b50);          // local file header
-        put16(file, 20);                  // version needed
-        put16(file, 0x0800);              // UTF-8 names
-        put16(file, 0);                   // method: stored
-        put16(file, dosTime);
-        put16(file, dosDate);
-        put32(file, item.crc);
-        put32(file, (uint32_t)item.data.size());
-        put32(file, (uint32_t)item.data.size());
-        put16(file, (uint16_t)item.name.size());
-        put16(file, 0);                   // extra length
-        fwrite(item.name.data(), 1, item.name.size(), file);
-        if (!item.data.empty())
-            fwrite(item.data.data(), 1, item.data.size(), file);
-    }
-
-    const uint64_t centralStart = (uint64_t)ftello(file);
-    for (const auto& item : items) {
-        put32(file, 0x02014b50);          // central directory header
-        put16(file, 20);                  // version made by
-        put16(file, 20);                  // version needed
-        put16(file, 0x0800);
-        put16(file, 0);
-        put16(file, dosTime);
-        put16(file, dosDate);
-        put32(file, item.crc);
-        put32(file, (uint32_t)item.data.size());
-        put32(file, (uint32_t)item.data.size());
-        put16(file, (uint16_t)item.name.size());
-        put16(file, 0);                   // extra
-        put16(file, 0);                   // comment
-        put16(file, 0);                   // disk start
-        put16(file, 0);                   // internal attributes
-        put32(file, 0);                   // external attributes
-        put32(file, (uint32_t)item.offset);
-        fwrite(item.name.data(), 1, item.name.size(), file);
-    }
-    const uint64_t centralEnd = (uint64_t)ftello(file);
-
-    put32(file, 0x06054b50);              // end of central directory
-    put16(file, 0);
-    put16(file, 0);
-    put16(file, (uint16_t)items.size());
-    put16(file, (uint16_t)items.size());
-    put32(file, (uint32_t)(centralEnd - centralStart));
-    put32(file, (uint32_t)centralStart);
-    put16(file, 0);
-
-    fclose(file);
-    return true;
 }
 
 std::string timeStamp() {
@@ -201,11 +103,11 @@ ConfigBackupResult exportConfigBackup(const std::string& zipPath) {
     // The in-memory config is the source of truth; make sure the file matches.
     nxkit::Config::instance().save();
 
-    std::vector<ZipItem> items;
+    std::vector<ZipWriteEntry> items;
     for (const char* name : kFiles) {
         const std::string path = sourcePath(name);
         if (!fileExists(path)) continue;
-        ZipItem item;
+        ZipWriteEntry item;
         item.name = name;
         item.data = readFile(path);
         items.push_back(std::move(item));
@@ -215,7 +117,7 @@ ConfigBackupResult exportConfigBackup(const std::string& zipPath) {
         return result;
     }
 
-    if (!writeZip(zipPath, items)) {
+    if (!writeStoredZip(zipPath, items)) {
         result.error = "cloud/backup/err_write";
         return result;
     }

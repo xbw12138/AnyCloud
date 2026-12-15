@@ -1780,7 +1780,7 @@ void PlayerPage::playOriginal() {
                 // opens with `Range: bytes=0-` and gets 403 (31326). Route the
                 // link through the local relay, which rewrites each request to
                 // a bounded upstream range.
-                if (this->provider->id() == "baidu" &&
+                if (this->provider->kind() == "baidu" &&
                     url.rfind("http", 0) == 0) {
                     const std::string local = RangeRelay::instance().serve(
                         url, headers, this->file.size);
@@ -1799,7 +1799,7 @@ void PlayerPage::playOriginal() {
                 // Some Baidu CDN nodes still require the account cookie and
                 // netdisk UA; keep the download headers as a one-shot retry.
                 this->fallbackHeaders =
-                    (this->provider->id() == "baidu" && !headers.empty())
+                    (this->provider->kind() == "baidu" && !headers.empty())
                         ? headers
                         : std::string();
                 this->triedFallbackHeaders = false;
@@ -1832,7 +1832,7 @@ bool PlayerPage::playAt(size_t index) {
     this->updateEpisodeInfo();
     // Local files are opened by path, they cannot be resolved back through a
     // drive later, so they never enter the recent list.
-    if (this->provider && this->provider->id() != "local")
+    if (this->provider && this->provider->kind() != "local")
         RecentStore::instance().add(this->file);
     logDebug("player: play index " + std::to_string(index) + " '" +
              this->file.name + "'");
@@ -2672,7 +2672,7 @@ void PlayerPage::onMpvEvent(int event) {
             // which the demuxer cannot use; audio is small enough to pull into
             // the local cache once and play from there.
             if (this->isAudio && !this->triedLocalCache && this->provider &&
-                this->provider->id() == "baidu" && !this->lastUrl.empty() &&
+                this->provider->kind() == "baidu" && !this->lastUrl.empty() &&
                 this->lastUrl.find("://") != std::string::npos) {
                 this->triedLocalCache = true;
                 this->cacheAndPlay();

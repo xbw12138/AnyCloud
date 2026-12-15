@@ -163,7 +163,7 @@ void ImageViewer::showCurrent() {
 
     // Local files (SD card, downloads) are read straight from disk: their id
     // is a filesystem path, there is no url to fetch first.
-    if (this->provider && this->provider->id() == "local") {
+    if (this->provider && this->provider->kind() == "local") {
         this->spinner->setVisibility(brls::Visibility::GONE);
         this->image->setImageFromFile(file.id);
         this->counterLabel->setText(std::to_string(this->index + 1) + " / " +
@@ -195,7 +195,7 @@ void ImageViewer::showCurrent() {
             cpr::async([this, alive, generation, url, headers] {
                 nxkit::HttpResult result;
                 try {
-                    if (this->provider->id() == "baidu") {
+                    if (this->provider->kind() == "baidu") {
                         result.body = fetchBaiduImage(url, headers,
                                                       result.error);
                         result.ok = result.error.empty();

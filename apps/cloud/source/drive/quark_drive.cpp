@@ -101,7 +101,8 @@ void runAsync(std::function<void()> task) {
 
 }  // namespace
 
-QuarkDrive::QuarkDrive() {
+QuarkDrive::QuarkDrive(const Connection& connection)
+    : connection(connection), store("quark", connection.id) {
     http.setBaseUrl(kDriveBase);
     http.setHeader("User-Agent", kUserAgent);
     http.setHeader("Referer", kReferer);
@@ -112,7 +113,7 @@ void QuarkDrive::loadCredentials() {
     std::string cookie;
     {
         std::lock_guard<std::mutex> lock(cookieMutex);
-        http.setCookie(nxkit::AuthStore::instance().get("cloud.quark.cookie"));
+        http.setCookie(this->store.get("cookie"));
         cookie = http.cookie();
     }
     // The session cookie used by the thumbnail endpoints (`__puus`) expires
@@ -143,13 +144,11 @@ void QuarkDrive::logout() {
         std::lock_guard<std::mutex> lock(cookieMutex);
         http.setCookie("");
     }
-    nxkit::AuthStore::instance().remove("cloud.quark.cookie");
-    nxkit::AuthStore::instance().remove("cloud.quark.nickname");
+    this->store.remove("cookie");
+    this->store.remove("nickname");
 }
 
-void QuarkDrive::saveCookie() {
-    nxkit::AuthStore::instance().set("cloud.quark.cookie", http.cookie());
-}
+void QuarkDrive::saveCookie() { this->store.set("cookie", http.cookie()); }
 
 void QuarkDrive::mergeResponseCookies(const nxkit::HttpResult& result) {
     if (result.cookies.empty()) return;
@@ -163,7 +162,7 @@ void QuarkDrive::mergeResponseCookies(const nxkit::HttpResult& result) {
     // Rotated cookies (e.g. __puus on every /config) must outlive the
     // process, otherwise the next start would use an expired session and the
     // thumbnail endpoints would answer 401.
-    nxkit::AuthStore::instance().set("cloud.quark.cookie", merged);
+    this->store.set("cookie", merged);
 }
 
 std::string QuarkDrive::playbackHeaders() const {
@@ -339,8 +338,7 @@ void QuarkDrive::accountInfo(
         info.usedCapacity = data.value("use_capacity", (uint64_t)0);
         info.totalCapacity = data.value("total_capacity", (uint64_t)0);
         if (!info.nickname.empty())
-            nxkit::AuthStore::instance().set("cloud.quark.nickname",
-                                             info.nickname);
+            this->store.set("nickname", info.nickname);
         callback(info, "");
     });
 }
