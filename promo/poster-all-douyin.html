@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>AnyCloud 2.4.32 · 全量功能海报（抖音竖版）</title>
+<style>
+  :root {
+    --joy-red: #cb2b29;
+    --joy-blue: #00c3e3;
+    --joy-purple: #7c8cff;
+    --bg-top: #02042a;
+    --bg-mid: #0e2146;
+    --bg-bot: #061022;
+    --ink: #ffffff;
+    --ink-dim: rgba(255, 255, 255, .62);
+    --ink-faint: rgba(255, 255, 255, .40);
+    --card: rgba(255, 255, 255, .07);
+    --card-line: rgba(255, 255, 255, .14);
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  html, body {
+    width: 1440px;
+    height: 3800px;
+    background: var(--bg-top);
+    font-family: "PingFang SC", "Hiragino Sans GB", "Heiti SC", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    position: relative;
+    overflow: hidden;
+    background:
+      radial-gradient(110% 46% at 10% -4%, rgba(203, 43, 41, .28) 0%, rgba(203, 43, 41, 0) 56%),
+      radial-gradient(100% 42% at 94% 4%, rgba(0, 195, 227, .24) 0%, rgba(0, 195, 227, 0) 54%),
+      linear-gradient(168deg, var(--bg-top) 0%, var(--bg-mid) 48%, var(--bg-bot) 100%);
+  }
+
+  .glow { position: absolute; border-radius: 50%; filter: blur(90px); pointer-events: none; }
+  .glow.a { width: 700px; height: 700px; top: -200px; left: -220px; background: rgba(203, 43, 41, .32); }
+  .glow.b { width: 600px; height: 600px; top: 200px; right: -240px; background: rgba(0, 195, 227, .26); }
+
+  .grid {
+    position: absolute; inset: 0;
+    background-image:
+      linear-gradient(rgba(255, 255, 255, .045) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, .045) 1px, transparent 1px);
+    background-size: 120px 120px;
+    mask-image: radial-gradient(72% 42% at 50% 12%, #000 0%, transparent 76%);
+    -webkit-mask-image: radial-gradient(72% 42% at 50% 12%, #000 0%, transparent 76%);
+  }
+
+  /* ---------- 页头 ---------- */
+  .head {
+    position: relative;
+    padding: 108px 96px 0;
+    text-align: center;
+  }
+
+  .badge {
+    display: inline-flex; align-items: center; gap: 14px;
+    padding: 15px 32px;
+    border: 1px solid var(--card-line); border-radius: 999px;
+    background: var(--card); color: var(--ink);
+    font-size: 28px; font-weight: 600; letter-spacing: .06em;
+    backdrop-filter: blur(6px);
+  }
+  .badge i {
+    width: 13px; height: 13px; border-radius: 50%;
+    background: var(--joy-blue); box-shadow: 0 0 18px var(--joy-blue);
+  }
+
+  .title {
+    margin-top: 42px;
+    font-size: 172px;
+    font-weight: 800;
+    line-height: .96;
+    letter-spacing: -.02em;
+    background: linear-gradient(180deg, #ffffff 0%, #cfe4ff 58%, #7fb6e8 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(0 18px 46px rgba(0, 0, 0, .45));
+  }
+
+  .subtitle {
+    margin-top: 30px;
+    font-size: 54px;
+    font-weight: 700;
+    color: var(--ink);
+    letter-spacing: .04em;
+  }
+
+  .tagline {
+    margin-top: 20px;
+    font-size: 34px;
+    color: var(--ink-dim);
+    letter-spacing: .08em;
+  }
+
+  .version {
+    display: inline-block;
+    margin-top: 32px;
+    padding: 16px 40px;
+    border-radius: 18px;
+    background: linear-gradient(135deg, var(--joy-red) 0%, #ff6b5e 100%);
+    color: #fff; font-size: 40px; font-weight: 800; letter-spacing: .04em;
+    box-shadow: 0 20px 50px rgba(203, 43, 41, .40);
+  }
+
+  /* ---------- 数据源 ---------- */
+  .drives { position: relative; margin: 66px 96px 0; text-align: center; }
+  .drives .label { font-size: 27px; color: var(--ink-dim); letter-spacing: .22em; }
+  .chips { margin-top: 26px; display: flex; flex-wrap: wrap; justify-content: center; gap: 18px; }
+  .chip {
+    padding: 18px 34px;
+    border: 1px solid var(--card-line); border-radius: 999px;
+    background: var(--card); color: var(--ink);
+    font-size: 31px; font-weight: 600;
+  }
+
+  /* ---------- 功能板块 ---------- */
+  .blocks { position: relative; margin: 70px 96px 0; display: grid; gap: 26px; }
+
+  .block {
+    position: relative;
+    padding: 38px 44px 38px 52px;
+    border: 1px solid var(--card-line); border-radius: 32px;
+    background: linear-gradient(160deg, rgba(255, 255, 255, .09) 0%, rgba(255, 255, 255, .035) 100%);
+    backdrop-filter: blur(8px);
+  }
+  .block::before {
+    content: ""; position: absolute; left: 0; top: 30px; bottom: 30px; width: 6px;
+    border-radius: 0 6px 6px 0;
+  }
+  .block.b1::before { background: linear-gradient(180deg, #00c3e3, #0a7ea4); }
+  .block.b2::before { background: linear-gradient(180deg, #ff6b5e, #cb2b29); }
+  .block.b3::before { background: linear-gradient(180deg, #9b8cff, #5a6ee8); }
+  .block.b4::before { background: linear-gradient(180deg, #3ddc97, #159c6a); }
+
+  .block .tag {
+    font-size: 24px; font-weight: 700; letter-spacing: .16em;
+  }
+  .block.b1 .tag { color: #5fd8f2; }
+  .block.b2 .tag { color: #ff9a90; }
+  .block.b3 .tag { color: #b3a9ff; }
+  .block.b4 .tag { color: #63e6b0; }
+
+  .block h3 {
+    margin-top: 12px;
+    font-size: 52px; font-weight: 800; color: var(--ink); letter-spacing: .02em;
+  }
+  .block p {
+    margin-top: 12px;
+    font-size: 30px; line-height: 1.5; color: var(--ink-dim);
+  }
+  .block p b { color: #ffd9d5; font-weight: 700; }
+
+  .pills { margin-top: 22px; display: flex; flex-wrap: wrap; gap: 14px; }
+  .pill {
+    padding: 11px 24px;
+    border: 1px solid var(--card-line); border-radius: 12px;
+    background: rgba(255, 255, 255, .08);
+    color: var(--ink); font-size: 26px; font-weight: 500;
+  }
+
+  /* ---------- 硬数字 ---------- */
+  .numbers {
+    position: relative;
+    margin: 66px 96px 0;
+    display: grid; grid-template-columns: 1fr 1fr; gap: 22px;
+  }
+  .n {
+    padding: 28px 34px;
+    border: 1px solid var(--card-line); border-radius: 24px;
+    background: var(--card);
+  }
+  .n .v {
+    font-size: 50px; font-weight: 800; color: var(--ink); line-height: 1.1;
+    background: linear-gradient(90deg, #ffffff, #9fe4f5);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .n .v s {
+    font-size: 26px; font-weight: 700; text-decoration: none;
+    -webkit-text-fill-color: var(--ink-faint); color: var(--ink-faint);
+    margin-left: 6px;
+  }
+  .n .k { margin-top: 10px; font-size: 25px; color: var(--ink-dim); line-height: 1.4; }
+
+  /* ---------- 页脚 ---------- */
+  .foot {
+    position: absolute; left: 0; right: 0; bottom: 0;
+    padding: 0 96px 96px;
+    display: flex; align-items: center; justify-content: space-between; gap: 48px;
+  }
+  .qr {
+    flex: none; width: 244px; height: 364px;
+    border-radius: 26px; background: #fff; padding: 14px;
+    box-shadow: 0 22px 60px rgba(0, 0, 0, .45);
+  }
+  .qr img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .foot-text .follow { font-size: 37px; font-weight: 700; color: var(--ink); }
+  .foot-text .name {
+    margin-top: 15px; font-size: 56px; font-weight: 800;
+    background: linear-gradient(90deg, #ffffff, #9fe4f5);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .foot-text .hint { margin-top: 16px; font-size: 28px; color: var(--ink-dim); line-height: 1.5; }
+  .foot-text .shop { margin-top: 18px; font-size: 25px; color: var(--ink-faint); letter-spacing: .04em; }
+</style>
+</head>
+<body>
+  <div class="glow a"></div>
+  <div class="glow b"></div>
+  <div class="grid"></div>
+
+  <header class="head">
+    <div class="badge"><i></i>NINTENDO SWITCH 云盘客户端</div>
+    <h1 class="title">AnyCloud</h1>
+    <p class="subtitle">把网盘搬上 Switch</p>
+    <p class="tagline">看片 · 听歌 · 读书，一台主机全搞定</p>
+    <div class="version">v2.4.32</div>
+  </header>
+
+  <section class="drives">
+    <div class="label">六 大 数 据 源 · 随 时 一 键 切 换</div>
+    <div class="chips">
+      <span class="chip">夸克网盘</span>
+      <span class="chip">阿里云盘</span>
+      <span class="chip">115 网盘</span>
+      <span class="chip">百度网盘</span>
+      <span class="chip">网络邻居</span>
+      <span class="chip">WebDAV</span>
+    </div>
+  </section>
+
+  <section class="blocks">
+    <div class="block b1">
+      <div class="tag">看 / WATCH</div>
+      <h3>网盘里的片子直接放</h3>
+      <p>14 种视频容器免下载播放，硬解失败自动回退软解；Vosk <b>本机识别中文字幕</b>，不联网也能出字</p>
+      <div class="pills">
+        <span class="pill">倍速 0.5× ~ 2.0×</span>
+        <span class="pill">画面比例 6 档</span>
+        <span class="pill">清晰度切换</span>
+        <span class="pill">外挂字幕 4 种</span>
+        <span class="pill">断点续传</span>
+        <span class="pill">自动连播</span>
+        <span class="pill">睡眠定时</span>
+      </div>
+    </div>
+
+    <div class="block b2">
+      <div class="tag">听 / LISTEN</div>
+      <h3>黑胶唱片式音乐播放器</h3>
+      <p>唱片随封面旋转、封面毛玻璃做背景、律动条跟着节奏起伏；<b>LRCLIB 同步歌词</b>，离开播放页也能后台听</p>
+      <div class="pills">
+        <span class="pill">10 种音频格式</span>
+        <span class="pill">封面自动刮削</span>
+        <span class="pill">播放队列</span>
+        <span class="pill">后台播放</span>
+        <span class="pill">最近收听</span>
+      </div>
+    </div>
+
+    <div class="block b3">
+      <div class="tag">读 / READ</div>
+      <h3>本地书架 + 漫画阅读器</h3>
+      <p>自动扫描 SD 卡建立书架，封面墙、筛选与搜索；阅读进度<b>章节与页码统一续读</b>，换阅读器也不丢</p>
+      <div class="pills">
+        <span class="pill">EPUB / TXT / MD</span>
+        <span class="pill">PDF</span>
+        <span class="pill">CBZ / CBR / CB7</span>
+        <span class="pill">漫画左右翻</span>
+        <span class="pill">在读筛选</span>
+      </div>
+    </div>
+
+    <div class="block b4">
+      <div class="tag">管 / MANAGE</div>
+      <h3>传文件、看图片、发手机</h3>
+      <p>分段下载失败可重试、zip/rar 直接解压；SD 卡开 HTTP 共享，<b>手机浏览器扫码就能看卡里的东西</b></p>
+      <div class="pills">
+        <span class="pill">上传 / 下载</span>
+        <span class="pill">跨网盘收藏</span>
+        <span class="pill">文件搜索</span>
+        <span class="pill">网页遥控器</span>
+        <span class="pill">相册</span>
+        <span class="pill">推送播放</span>
+        <span class="pill">配置备份</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="numbers">
+    <div class="n"><div class="v">6<s>个数据源</s></div><div class="k">夸克 / 阿里 / 115 / 百度 / SMB / WebDAV</div></div>
+    <div class="n"><div class="v">4<s>种解码</s></div><div class="k">自动 / 硬件直出 / 硬件拷贝 / 软件，失败自动回退</div></div>
+    <div class="n"><div class="v">42<s>MB 离线模型</s></div><div class="k">Vosk 本机识别中文字幕，三档精度可调</div></div>
+    <div class="n"><div class="v">18080<s>端口共享</s></div><div class="k">SD 卡 HTTP 共享 + 4 位 PIN，带 PIN 二维码</div></div>
+  </section>
+
+  <footer class="foot">
+    <div class="foot-text">
+      <div class="follow">抖音扫码关注</div>
+      <div class="name">爱柯基</div>
+      <div class="hint">真机演示 · 版本更新 · 使用技巧<br>抖音号 40054844563</div>
+      <div class="shop">自建商店 ecfun.cc · Homebrew App Store · GitHub Releases</div>
+    </div>
+    <div class="qr"><img src="douyin-qr.png" alt="抖音二维码"></div>
+  </footer>
+</body>
+</html>

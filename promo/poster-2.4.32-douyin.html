@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>AnyCloud 2.4.32 · 抖音竖版海报</title>
+<style>
+  :root {
+    --joy-red: #cb2b29;
+    --joy-blue: #00c3e3;
+    --bg-top: #02042a;
+    --bg-mid: #0e2146;
+    --bg-bot: #061022;
+    --ink: #ffffff;
+    --ink-dim: rgba(255, 255, 255, .62);
+    --card: rgba(255, 255, 255, .07);
+    --card-line: rgba(255, 255, 255, .14);
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  html, body {
+    width: 1440px;
+    height: 2560px;
+    background: var(--bg-top);
+    font-family: "PingFang SC", "Hiragino Sans GB", "Heiti SC", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    position: relative;
+    overflow: hidden;
+    background:
+      radial-gradient(120% 60% at 12% -6%, rgba(203, 43, 41, .30) 0%, rgba(203, 43, 41, 0) 58%),
+      radial-gradient(110% 55% at 92% 6%, rgba(0, 195, 227, .26) 0%, rgba(0, 195, 227, 0) 56%),
+      linear-gradient(170deg, var(--bg-top) 0%, var(--bg-mid) 52%, var(--bg-bot) 100%);
+  }
+
+  /* ---------- 背景装饰 ---------- */
+  .glow {
+    position: absolute;
+    border-radius: 50%;
+    filter: blur(90px);
+    pointer-events: none;
+  }
+  .glow.a { width: 720px; height: 720px; top: -180px; left: -200px; background: rgba(203, 43, 41, .34); }
+  .glow.b { width: 620px; height: 620px; top: 240px; right: -220px; background: rgba(0, 195, 227, .28); }
+  .glow.c { width: 900px; height: 900px; bottom: -380px; left: 22%; background: rgba(63, 94, 251, .24); }
+
+  .grid {
+    position: absolute;
+    inset: 0;
+    background-image:
+      linear-gradient(rgba(255, 255, 255, .045) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, .045) 1px, transparent 1px);
+    background-size: 120px 120px;
+    mask-image: radial-gradient(75% 55% at 50% 34%, #000 0%, transparent 78%);
+    -webkit-mask-image: radial-gradient(75% 55% at 50% 34%, #000 0%, transparent 78%);
+  }
+
+  /* ---------- 页头 ---------- */
+  .head {
+    position: relative;
+    padding: 146px 96px 0;
+    text-align: center;
+  }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 14px;
+    padding: 15px 32px;
+    border: 1px solid var(--card-line);
+    border-radius: 999px;
+    background: var(--card);
+    color: var(--ink);
+    font-size: 29px;
+    font-weight: 600;
+    letter-spacing: .06em;
+    backdrop-filter: blur(6px);
+  }
+  .badge i {
+    width: 14px; height: 14px; border-radius: 50%;
+    background: var(--joy-blue);
+    box-shadow: 0 0 18px var(--joy-blue);
+  }
+
+  .title {
+    margin-top: 48px;
+    font-size: 176px;
+    font-weight: 800;
+    line-height: .96;
+    letter-spacing: -.02em;
+    background: linear-gradient(180deg, #ffffff 0%, #cfe4ff 58%, #7fb6e8 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    filter: drop-shadow(0 18px 46px rgba(0, 0, 0, .45));
+  }
+
+  .subtitle {
+    margin-top: 36px;
+    font-size: 58px;
+    font-weight: 700;
+    color: var(--ink);
+    letter-spacing: .04em;
+  }
+
+  .tagline {
+    margin-top: 24px;
+    font-size: 36px;
+    font-weight: 400;
+    color: var(--ink-dim);
+    letter-spacing: .08em;
+  }
+
+  .version {
+    display: inline-block;
+    margin-top: 40px;
+    padding: 17px 42px;
+    border-radius: 18px;
+    background: linear-gradient(135deg, var(--joy-red) 0%, #ff6b5e 100%);
+    color: #fff;
+    font-size: 44px;
+    font-weight: 800;
+    letter-spacing: .04em;
+    box-shadow: 0 20px 50px rgba(203, 43, 41, .40);
+  }
+
+  /* ---------- 本版更新 ---------- */
+  .features {
+    position: relative;
+    margin: 76px 96px 0;
+    display: grid;
+    gap: 32px;
+  }
+
+  .card {
+    display: flex;
+    align-items: flex-start;
+    gap: 32px;
+    padding: 42px 46px;
+    border: 1px solid var(--card-line);
+    border-radius: 34px;
+    background: linear-gradient(160deg, rgba(255, 255, 255, .10) 0%, rgba(255, 255, 255, .04) 100%);
+    backdrop-filter: blur(8px);
+  }
+
+  .card .num {
+    flex: none;
+    width: 90px; height: 90px;
+    display: grid; place-items: center;
+    border-radius: 26px;
+    font-size: 38px;
+    font-weight: 800;
+    color: #fff;
+  }
+  .card:nth-child(1) .num { background: linear-gradient(140deg, #ff6b5e, #cb2b29); box-shadow: 0 12px 30px rgba(203, 43, 41, .34); }
+  .card:nth-child(2) .num { background: linear-gradient(140deg, #00c3e3, #0a7ea4); box-shadow: 0 12px 30px rgba(0, 195, 227, .34); }
+  .card:nth-child(3) .num { background: linear-gradient(140deg, #7c8cff, #4353c9); box-shadow: 0 12px 30px rgba(90, 110, 240, .34); }
+
+  .card h3 {
+    font-size: 46px;
+    font-weight: 700;
+    color: var(--ink);
+    letter-spacing: .02em;
+  }
+  .card p {
+    margin-top: 13px;
+    font-size: 31px;
+    line-height: 1.5;
+    color: var(--ink-dim);
+  }
+  .card p b {
+    color: #ffd9d5;
+    font-weight: 700;
+  }
+
+  /* ---------- 近三版亮点 ---------- */
+  .recent {
+    position: relative;
+    margin: 70px 96px 0;
+  }
+  .recent .label {
+    font-size: 28px;
+    color: var(--ink-dim);
+    letter-spacing: .22em;
+    text-align: center;
+  }
+  .rows {
+    margin-top: 28px;
+    display: grid;
+    gap: 18px;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 30px;
+    padding: 26px 38px;
+    border: 1px solid var(--card-line);
+    border-radius: 26px;
+    background: var(--card);
+  }
+  .row .v {
+    flex: none;
+    padding: 10px 22px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, .10);
+    border: 1px solid var(--card-line);
+    color: var(--ink);
+    font-size: 27px;
+    font-weight: 700;
+  }
+  .row .t {
+    font-size: 30px;
+    color: var(--ink-dim);
+    line-height: 1.45;
+  }
+  .row .t b { color: var(--ink); font-weight: 700; }
+
+  /* ---------- 页脚 ---------- */
+  .foot {
+    position: absolute;
+    left: 0; right: 0; bottom: 0;
+    padding: 0 96px 88px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 48px;
+  }
+
+  .qr {
+    flex: none;
+    width: 250px; height: 373px;
+    border-radius: 26px;
+    background: #fff;
+    padding: 14px;
+    box-shadow: 0 22px 60px rgba(0, 0, 0, .45);
+  }
+  .qr img { width: 100%; height: 100%; object-fit: contain; display: block; }
+
+  .foot-text { text-align: left; }
+  .foot-text .follow {
+    font-size: 38px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+  .foot-text .name {
+    margin-top: 16px;
+    font-size: 58px;
+    font-weight: 800;
+    background: linear-gradient(90deg, #ffffff, #9fe4f5);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .foot-text .hint {
+    margin-top: 18px;
+    font-size: 29px;
+    color: var(--ink-dim);
+    line-height: 1.5;
+  }
+</style>
+</head>
+<body>
+  <div class="glow a"></div>
+  <div class="glow b"></div>
+  <div class="glow c"></div>
+  <div class="grid"></div>
+
+  <header class="head">
+    <div class="badge"><i></i>NINTENDO SWITCH 云盘客户端</div>
+    <h1 class="title">AnyCloud</h1>
+    <p class="subtitle">把网盘搬上 Switch</p>
+    <p class="tagline">看片 · 听歌 · 读书，一台主机全搞定</p>
+    <div class="version">v2.4.32</div>
+  </header>
+
+  <section class="features">
+    <div class="card">
+      <div class="num">01</div>
+      <div>
+        <h3>息屏也能把文件下完</h3>
+        <p>有下载任务时保持主机唤醒，<b>黑屏不再中断下载</b>，队列跑完自动恢复息屏</p>
+      </div>
+    </div>
+    <div class="card">
+      <div class="num">02</div>
+      <div>
+        <h3>收藏里的片子能播了</h3>
+        <p>修好「最近」把视频标错网盘、点开播不了的问题，<b>历史记录自动纠正</b></p>
+      </div>
+    </div>
+    <div class="card">
+      <div class="num">03</div>
+      <div>
+        <h3>常亮不再互相抢</h3>
+        <p>保持唤醒改为引用计数，<b>边下边播互不干扰</b>，一个结束不会误关另一个</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="recent">
+    <div class="label">近 三 版 亮 点</div>
+    <div class="rows">
+      <div class="row">
+        <div class="v">2.4.30</div>
+        <div class="t">新增<b>「收藏」栏目</b>，文件与文件夹都能收藏，跨六大网盘统一列出</div>
+      </div>
+      <div class="row">
+        <div class="v">2.4.31</div>
+        <div class="t">修复 1.6GB 大文件播放崩溃 <b>2168-0002</b>，直播改用 32MiB 缓冲、按实测速度自动选最快线路起播</div>
+      </div>
+      <div class="row">
+        <div class="v">2.3.0</div>
+        <div class="t">Vosk <b>实时中文字幕</b>（本机识别、离线可用）+ 全新黑胶唱片音乐播放器 + 同步歌词</div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="foot">
+    <div class="foot-text">
+      <div class="follow">抖音扫码关注</div>
+      <div class="name">爱柯基</div>
+      <div class="hint">真机演示 · 版本更新 · 使用技巧<br>抖音号 40054844563</div>
+    </div>
+    <div class="qr"><img src="douyin-qr.png" alt="抖音二维码"></div>
+  </footer>
+</body>
+</html>

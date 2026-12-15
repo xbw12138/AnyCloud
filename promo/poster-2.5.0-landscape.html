@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>AnyCloud 2.5.0 · 横版海报</title>
+<style>
+  :root {
+    --joy-red: #cb2b29;
+    --joy-blue: #00c3e3;
+    --bg-top: #02042a;
+    --bg-mid: #0e2146;
+    --bg-bot: #061022;
+    --ink: #ffffff;
+    --ink-dim: rgba(255, 255, 255, .62);
+    --card: rgba(255, 255, 255, .07);
+    --card-line: rgba(255, 255, 255, .14);
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  html, body {
+    width: 1920px;
+    height: 1080px;
+    background: var(--bg-top);
+    font-family: "PingFang SC", "Hiragino Sans GB", "Heiti SC", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    position: relative;
+    overflow: hidden;
+    display: grid;
+    grid-template-columns: 1fr 620px;
+    background:
+      radial-gradient(90% 120% at 8% -10%, rgba(203, 43, 41, .30) 0%, rgba(203, 43, 41, 0) 55%),
+      radial-gradient(80% 110% at 96% 4%, rgba(0, 195, 227, .24) 0%, rgba(0, 195, 227, 0) 55%),
+      linear-gradient(120deg, var(--bg-top) 0%, var(--bg-mid) 55%, var(--bg-bot) 100%);
+  }
+
+  .glow { position: absolute; border-radius: 50%; filter: blur(90px); pointer-events: none; }
+  .glow.a { width: 620px; height: 620px; top: -220px; left: -160px; background: rgba(203, 43, 41, .34); }
+  .glow.b { width: 520px; height: 520px; top: 120px; right: 60px; background: rgba(0, 195, 227, .24); }
+
+  .grid {
+    position: absolute; inset: 0;
+    background-image:
+      linear-gradient(rgba(255, 255, 255, .045) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, .045) 1px, transparent 1px);
+    background-size: 100px 100px;
+    mask-image: radial-gradient(70% 70% at 30% 40%, #000 0%, transparent 80%);
+    -webkit-mask-image: radial-gradient(70% 70% at 30% 40%, #000 0%, transparent 80%);
+  }
+
+  /* ---------- 左侧主区 ---------- */
+  .main {
+    position: relative;
+    padding: 92px 0 92px 120px;
+  }
+
+  .badge {
+    display: inline-flex; align-items: center; gap: 12px;
+    padding: 12px 26px;
+    border: 1px solid var(--card-line); border-radius: 999px;
+    background: var(--card); color: var(--ink);
+    font-size: 23px; font-weight: 600; letter-spacing: .06em;
+  }
+  .badge i {
+    width: 11px; height: 11px; border-radius: 50%;
+    background: var(--joy-blue); box-shadow: 0 0 14px var(--joy-blue);
+  }
+
+  .title {
+    margin-top: 30px;
+    font-size: 124px;
+    font-weight: 800;
+    line-height: .96;
+    letter-spacing: -.02em;
+    background: linear-gradient(180deg, #ffffff 0%, #cfe4ff 58%, #7fb6e8 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(0 14px 34px rgba(0, 0, 0, .45));
+  }
+
+  .subtitle {
+    margin-top: 20px;
+    display: flex; align-items: baseline; gap: 24px;
+  }
+  .subtitle b {
+    font-size: 44px; font-weight: 700; color: var(--ink); letter-spacing: .04em;
+  }
+  .subtitle span {
+    font-size: 26px; color: var(--ink-dim); letter-spacing: .06em;
+  }
+
+  .version {
+    display: inline-block;
+    margin-top: 26px;
+    padding: 11px 28px;
+    border-radius: 14px;
+    background: linear-gradient(135deg, var(--joy-red) 0%, #ff6b5e 100%);
+    color: #fff; font-size: 31px; font-weight: 800;
+    box-shadow: 0 14px 34px rgba(203, 43, 41, .38);
+  }
+
+  .features {
+    margin-top: 46px;
+    display: flex; gap: 24px;
+  }
+  .f {
+    flex: 1;
+    padding: 30px 28px;
+    border: 1px solid var(--card-line); border-radius: 26px;
+    background: linear-gradient(160deg, rgba(255, 255, 255, .10) 0%, rgba(255, 255, 255, .04) 100%);
+  }
+  .f h3 { font-size: 30px; font-weight: 700; color: var(--ink); }
+  /* 正文比标题小一档：横版卡片窄，b 高亮与正文同字号会看着一样粗 */
+  .f p { margin-top: 11px; font-size: 19px; line-height: 1.6; color: var(--ink-dim); }
+  .f p b { color: #ffd9d5; font-weight: 700; }
+  .f .bar {
+    width: 42px; height: 5px; border-radius: 3px; margin-bottom: 18px;
+  }
+  .f:nth-child(1) .bar { background: #ff6b5e; }
+  .f:nth-child(2) .bar { background: var(--joy-blue); }
+  .f:nth-child(3) .bar { background: #7c8cff; }
+
+  .recent {
+    margin-top: 40px;
+    display: grid; gap: 12px;
+  }
+  .recent .label {
+    font-size: 21px; color: var(--ink-dim); letter-spacing: .2em; margin-bottom: 4px;
+  }
+  .row {
+    display: flex; align-items: center; gap: 22px;
+    padding: 17px 28px;
+    border: 1px solid var(--card-line); border-radius: 20px;
+    background: var(--card);
+  }
+  .row .v {
+    flex: none;
+    padding: 7px 17px;
+    border-radius: 11px;
+    background: rgba(255, 255, 255, .10);
+    border: 1px solid var(--card-line);
+    color: var(--ink); font-size: 22px; font-weight: 700;
+  }
+  .row .t { font-size: 24px; color: var(--ink-dim); line-height: 1.4; }
+  .row .t b { color: var(--ink); font-weight: 700; }
+
+  /* ---------- 右侧栏 ---------- */
+  .side {
+    position: relative;
+    padding: 92px 110px 92px 0;
+    display: flex; flex-direction: column;
+    align-items: flex-end; justify-content: center;
+    gap: 40px;
+  }
+
+  .qr {
+    width: 290px; height: 433px;
+    border-radius: 26px; background: #fff; padding: 16px;
+    box-shadow: 0 24px 66px rgba(0, 0, 0, .48);
+  }
+  .qr img { width: 100%; height: 100%; object-fit: contain; display: block; }
+
+  .follow { text-align: right; }
+  .follow .label { font-size: 24px; color: var(--ink-dim); letter-spacing: .1em; }
+  .follow .name {
+    margin-top: 11px;
+    font-size: 55px; font-weight: 800;
+    background: linear-gradient(90deg, #ffffff, #9fe4f5);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .follow .hint { margin-top: 13px; font-size: 21px; color: var(--ink-dim); line-height: 1.55; }
+</style>
+</head>
+<body>
+  <div class="glow a"></div>
+  <div class="glow b"></div>
+  <div class="grid"></div>
+
+  <section class="main">
+    <div class="badge"><i></i>NINTENDO SWITCH 云盘客户端</div>
+    <h1 class="title">AnyCloud</h1>
+    <div class="subtitle">
+      <b>把网盘搬上 Switch</b>
+      <span>看片 · 听歌 · 读书，一台主机全搞定</span>
+    </div>
+    <div class="version">v2.5.0</div>
+
+    <div class="features">
+      <div class="f">
+        <div class="bar"></div>
+        <h3>每个网盘多账号</h3>
+        <p>夸克 / 阿里 / 115 / 百度 / WebDAV 都能存多个账号，<b>切换不再互相覆盖</b></p>
+      </div>
+      <div class="f">
+        <div class="bar"></div>
+        <h3>连家里的 Jellyfin</h3>
+        <p>新增 <b>Jellyfin / Emby</b> 媒体服务器，填地址账号就能在 Switch 上追剧</p>
+      </div>
+      <div class="f">
+        <div class="bar"></div>
+        <h3>游戏存档能备份</h3>
+        <p>存档一键打包到 <b>SD 卡或网盘</b>，误删、换机都能一键恢复</p>
+      </div>
+    </div>
+
+    <div class="recent">
+      <div class="label">近 三 版 亮 点</div>
+      <div class="row">
+        <div class="v">2.4.32</div>
+        <div class="t">有下载任务时<b>不再黑屏中断</b>，修复「最近」标错网盘播不了</div>
+      </div>
+      <div class="row">
+        <div class="v">2.4.31</div>
+        <div class="t">修复 1.6GB 大文件崩溃，直播<b>按实测速度选最快线路</b></div>
+      </div>
+      <div class="row">
+        <div class="v">2.4.30</div>
+        <div class="t">新增<b>「收藏」栏目</b>，跨六大网盘统一列出</div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="side">
+    <div class="follow">
+      <div class="label">抖音扫码关注</div>
+      <div class="name">爱柯基</div>
+      <div class="hint">真机演示 · 版本更新 · 使用技巧<br>抖音号 40054844563</div>
+    </div>
+    <div class="qr"><img src="douyin-qr.png" alt="抖音二维码"></div>
+  </aside>
+</body>
+</html>
