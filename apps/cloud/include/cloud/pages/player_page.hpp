@@ -198,6 +198,9 @@ private:
     void selectEmbeddedSubtitle(int64_t trackId);
     void selectAudioTrack(int64_t trackId);
     void retryWithSoftwareDec();
+    /// Retries the current url with the copy-back hwdec after mpv fell back to
+    /// software decoding of the direct Tegra decoder.
+    void retryWithCopyBack();
     bool savePosition();
     /// B on the audio page: the track is still playing, so ask whether it
     /// should keep going in the background or stop before the page closes.
@@ -283,6 +286,10 @@ private:
     std::string fallbackHeaders;
     bool triedFallbackHeaders = false;
     bool triedSoftwareDec = false;
+    /// Set once the current file was retried with the copy-back decoder.
+    bool triedCopyBack = false;
+    /// Decoder reported by mpv for the current file, logged once per playback.
+    std::string loggedHwdec;
     /// Set once the current url produced a loaded file. Software decoding is
     /// only worth retrying in that case: for a rejected network url the same
     /// link fails the same way and would just reload/teardown mpv again.

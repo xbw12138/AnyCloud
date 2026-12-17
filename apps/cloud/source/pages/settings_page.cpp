@@ -41,6 +41,9 @@
 #include "cloud/util/sd_share.hpp"
 #include "cpr/async.h"
 #include "nxkit/config.hpp"
+#ifdef NXKIT_WITH_MPV
+#include "nxkit/media/mpv_core.hpp"
+#endif
 #include "nxkit/paths.hpp"
 
 #ifdef BUILTIN_NSP
@@ -974,6 +977,11 @@ brls::View* SettingsPage::createContentView() {
         "cloud/settings/hwdec"_i18n, "cloud/settings/hwdec_detail"_i18n,
         config.getBool("player.hwdec", true), [](bool value) {
             writeBool("player.hwdec", value);
+#ifdef NXKIT_WITH_MPV
+            // Picked up by the next playback: mpv keeps the decoder it opened,
+            // and recreating it mid-playback on a 4K file is what crashed.
+            nxkit::MPVCore::HARDWARE_DEC = value;
+#endif
         });
     playback->addView(hwdecRow);
     playback->addView(divider());
@@ -991,6 +999,11 @@ brls::View* SettingsPage::createContentView() {
             auto& cfg = nxkit::Config::instance();
             cfg.setString("player.hwdec_method", kHwdecMethods[choice]);
             cfg.save();
+#ifdef NXKIT_WITH_MPV
+            // Same as the toggle above: the next playback opens the decoder
+            // with this method.
+            nxkit::MPVCore::PLAYER_HWDEC_METHOD = kHwdecMethods[choice];
+#endif
         }));
     playback->addView(divider());
 

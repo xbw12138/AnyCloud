@@ -72,8 +72,14 @@ void startMpvStream(const std::string& url, const std::string& headers) {
     auto& mpv = nxkit::MPVCore::instance();
     mpv.stop();
     mpv.reset();
-    // Restore hwdec as well: a previous file may have fallen back to software.
-    mpv.command_async("set", "hwdec", "auto");
+    // Use the method picked in settings: mpv reads hwdec only when its context
+    // is created, and this context lives for the whole app run, so every stream
+    // start has to apply the current choice again. A file that fell back to
+    // software decoding is reset here as well.
+    const std::string hwdec = nxkit::MPVCore::HARDWARE_DEC
+                                  ? nxkit::MPVCore::PLAYER_HWDEC_METHOD
+                                  : std::string("no");
+    mpv.command_async("set", "hwdec", hwdec);
     // ffmpeg's concat demuxer rejects its own entries ("Unsafe file name")
     // unless safe mode is off, and the relay's segment urls are http links.
     mpv.command_async("set", "demuxer-lavf-o", "safe=0");
@@ -88,9 +94,12 @@ void startMpvStream(const std::string& url, const std::string& headers) {
         mpv.command_async("set", "demuxer-readahead-secs", "15");
         mpv.command_async("set", "cache-secs", "30");
     } else {
-        mpv.command_async("set", "demuxer-max-bytes", "10MiB");
+        // 4K from a drive runs at 3-6x the 1080p bitrate, so a 10MiB forward
+        // cache barely holds a second and every network hiccup shows up as a
+        // stutter: keep a deeper buffer and let the readahead actually fill it.
+        mpv.command_async("set", "demuxer-max-bytes", "40MiB");
         mpv.command_async("set", "demuxer-max-back-bytes", "5MiB");
-        mpv.command_async("set", "demuxer-readahead-secs", "1");
+        mpv.command_async("set", "demuxer-readahead-secs", "3");
         mpv.command_async("set", "cache-secs", "10");
     }
     // ffmpeg would send mpv's own (Lavf/mpv) User-Agent instead of the one the

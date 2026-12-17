@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <exception>
 #include <fstream>
+#include <malloc.h>
 #include <mutex>
 
 #ifdef __SWITCH__
@@ -186,6 +187,22 @@ int main(int argc, char** argv) {
                 "app: 初始化完成 providers=" +
                 std::to_string(manager.providers().size()) + " active=" +
                 (active ? active->id() : std::string("none")));
+            // A 4K hardware decoder needs a large frame pool, and applet mode
+            // caps the heap far below a full-memory launch: keep both numbers
+            // in the log so a failed hardware decoder can be told apart from a
+            // codec mpv simply cannot handle.
+            const struct mallinfo heap = mallinfo();
+            u64 totalMemory = 0, usedMemory = 0;
+            svcGetInfo(&totalMemory, InfoType_TotalMemorySize,
+                       CUR_PROCESS_HANDLE, 0);
+            svcGetInfo(&usedMemory, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE,
+                       0);
+            cloud::ErrorLog::instance().write(
+                "app: heap arena=" + std::to_string((long long)heap.arena) +
+                " free=" + std::to_string((long long)heap.fordblks) +
+                " applet=" + std::to_string((int)appletGetAppletType()) +
+                " total=" + std::to_string((long long)totalMemory) +
+                " used=" + std::to_string((long long)usedMemory));
         }
         if (debugLogin) return new cloud::LoginPage();
         return new cloud::MainActivity();

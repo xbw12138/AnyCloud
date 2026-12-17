@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <malloc.h>
 #include <cstring>
 #include <fstream>
 #include <random>
@@ -1104,6 +1105,15 @@ std::mt19937& audioRng() {
     return rng;
 }
 
+/// Heap state for the error log: a hardware decoder that keeps failing after
+/// several files is usually the process running out of memory rather than an
+/// unsupported codec, and the arena only ever grows.
+std::string heapText() {
+    const struct mallinfo heap = mallinfo();
+    return "arena=" + std::to_string((long long)heap.arena) +
+           " free=" + std::to_string((long long)heap.fordblks);
+}
+
 }  // namespace
 
 void SeekBarView::draw(NVGcontext* vg, float x, float y, float width,
@@ -1612,6 +1622,7 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
 
 PlayerPage::~PlayerPage() {
     logDebug("player: destroy '" + this->file.name + "'");
+    ErrorLog::instance().write("player: close heap " + heapText());
     *this->alive = false;
     this->stopLiveSubtitles();
     this->cancelNextCountdown();
@@ -1681,6 +1692,8 @@ void PlayerPage::play() {
         (this->isAudio ? " audio" : " video"));
     TraceLog::instance().add(std::string("player: play ") +
                              (this->isAudio ? "audio" : "video"));
+    this->triedCopyBack = false;
+    ErrorLog::instance().write("player: heap " + heapText());
 #ifdef NXKIT_WITH_MPV
     if (this->isAudio) {
         // Reopened from the background overlay: mpv is still decoding this
@@ -2427,6 +2440,7 @@ void PlayerPage::startUrl(const std::string& url, const std::string& headers) {
     this->lastUrl = url;
     this->lastHeaders = headers;
     this->triedSoftwareDec = false;
+    this->loggedHwdec.clear();
     this->loadedOnce = false;
     this->probedUrl = false;
     this->triedHttpFallback = false;
@@ -2570,6 +2584,31 @@ void PlayerPage::retryWithSoftwareDec() {
     auto& mpv = nxkit::MPVCore::instance();
     mpv.stop();
     mpv.command_async("set", "hwdec", "no");
+    mpv.setUrl(this->lastUrl);
+#endif
+}
+
+void PlayerPage::retryWithCopyBack() {
+#ifdef NXKIT_WITH_MPV
+    if (this->triedCopyBack || this->lastUrl.empty()) return;
+    this->triedCopyBack = true;
+    // mpv silently drops to software decoding when the direct Tegra decoder
+    // rejects a stream (4K HEVC does here). Copy-back uses the same hardware
+    // decoder plus one frame copy, which beats CPU decoding by a wide margin.
+    ErrorLog::instance().write("player: nvtegra unavailable, retry copy-back");
+    TraceLog::instance().add("player: retry copy-back decode");
+    const struct mallinfo heap = mallinfo();
+    ErrorLog::instance().write(
+        "player: heap arena=" + std::to_string((long long)heap.arena) +
+        " free=" + std::to_string((long long)heap.fordblks));
+    nxkit::MPVCore::PLAYER_HWDEC_METHOD = "nvtegra-copy";
+    auto& mpv = nxkit::MPVCore::instance();
+    // The frame pool for a 4K copy-back decoder is far larger than the file
+    // cache, so hand the cache's memory over before reopening the stream.
+    mpv.command_async("set", "demuxer-max-bytes", "8MiB");
+    mpv.command_async("set", "demuxer-max-back-bytes", "2MiB");
+    mpv.stop();
+    mpv.command_async("set", "hwdec", "nvtegra-copy");
     mpv.setUrl(this->lastUrl);
 #endif
 }
@@ -2952,6 +2991,25 @@ void PlayerPage::publishPerfStats() {
     if (stats.fps <= 0) stats.fps = mpv.getDouble("estimated-vf-fps");
     const std::string hwdec = mpv.getString("hwdec-current");
     stats.hwdec = (hwdec.empty() || hwdec == "no") ? "SW" : hwdec;
+    // One line per playback, so a crash report can be matched with the decoder
+    // that was really used (mpv.log is held open by mpv and unreadable).
+    if (stats.hwdec != this->loggedHwdec) {
+        this->loggedHwdec = stats.hwdec;
+        ErrorLog::instance().write(
+            "player: hwdec=" + stats.hwdec + " format=" + stats.codec + " " +
+            std::to_string(stats.width) + "x" +
+            std::to_string(stats.height));
+    }
+    // Any hardware decoder is preferable to decoding a 4K stream on the CPU:
+    // retry once with copy-back, and log the heap because a rejected decoder is
+    // usually the frame pool not fitting rather than an unsupported codec.
+    if (stats.hwdec == "SW" && !this->triedCopyBack &&
+        nxkit::MPVCore::HARDWARE_DEC &&
+        nxkit::MPVCore::PLAYER_HWDEC_METHOD != "no") {
+        this->retryWithCopyBack();
+        cloud::clearPlayerPerfStats();
+        return;
+    }
     stats.droppedFrames = mpv.getInt("frame-drop-count");
     stats.cacheSeconds = mpv.getDouble("demuxer-cache-duration");
     cloud::setPlayerPerfStats(stats);

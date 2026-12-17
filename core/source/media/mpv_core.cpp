@@ -268,6 +268,18 @@ void MPVCore::init() {
         mpv_set_option_string(mpv, "hwdec", "no");
     }
 
+    // Downscaling 4K video to the 1080p output is a per-frame 2:1 filter, and
+    // the default spline36 costs more than the GPU can spare at 60 fps. Set at
+    // startup so the video chain is never reconfigured mid-playback.
+    mpv_set_option_string(mpv, "scale", "bilinear");
+    mpv_set_option_string(mpv, "dscale", "bilinear");
+    mpv_set_option_string(mpv, "cscale", "bilinear");
+    mpv_set_option_string(mpv, "correct-downscaling", "no");
+    mpv_set_option_string(mpv, "linear-downscaling", "no");
+    // Drop a frame that misses its deadline instead of stretching the timing,
+    // which is what a heavy 4K file shows up as.
+    mpv_set_option_string(mpv, "framedrop", "vo");
+
     // Making the loading process faster
 #if defined(__SWITCH__)
     mpv_set_option_string(mpv, "vd-lavc-dr", "no");

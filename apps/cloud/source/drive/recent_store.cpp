@@ -10,6 +10,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "cloud/drive/connection_store.hpp"
 #include "cloud/drive/drive_manager.hpp"
 #include "nxkit/paths.hpp"
 
@@ -160,6 +161,32 @@ void RecentStore::load() {
         file.provider = item.value("provider", "");
         file.isDir = false;
         if (file.id.empty() || file.name.empty()) continue;
+        // Records written before drives kept several accounts stored the bare
+        // type ("jellyfin") instead of one account. Resolving those against the
+        // active account pairs the item with another server, which Emby and
+        // Jellyfin reject with "itemId is not valid"; the old single account is
+        // the first one of that type, so bind the record to it.
+        if (file.providerId.find(':') == std::string::npos &&
+            !file.providerId.empty()) {
+            const auto connections =
+                ConnectionStore::instance().byProvider(file.providerId);
+            if (!connections.empty()) {
+                file.providerId += ":" + connections.front().id;
+                repaired = true;
+            }
+        } else if (const size_t colon = file.providerId.find(':');
+                   colon != std::string::npos) {
+            // The account this file was opened from is gone, so the entry can
+            // never play again: drop it instead of leaving a dead tile behind.
+            // An empty connection list means the saved accounts are not known
+            // yet, and then nothing is dropped.
+            const std::string kind = file.providerId.substr(0, colon);
+            if (!ConnectionStore::instance().byProvider(kind).empty() &&
+                !ConnectionStore::instance()
+                     .find(file.providerId.substr(colon + 1))
+                     .valid())
+                continue;
+        }
         // Records written before provider ids existed only stored the name.
         if (file.providerId.empty() && !file.provider.empty()) {
             if (auto provider =
