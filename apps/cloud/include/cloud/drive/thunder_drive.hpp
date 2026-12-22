@@ -94,8 +94,15 @@ private:
                   const std::string& captchaToken, nlohmann::json& root,
                   std::string& error);
 
-    /// 带 Authorization / x-client-id 的网盘请求客户端。
+    /// 带 Authorization / x-client-id / x-device-id 的网盘请求客户端。
     nxkit::HttpClient driveClient(const std::string& token) const;
+
+    /// 网盘接口还要一次人机校验令牌，失效（error_code 9）时按 action 重新申领。
+    bool refreshCaptchaToken(const std::string& action, std::string& error);
+    /// 网盘 GET：校验令牌失效时自动换一个再重试一次。
+    bool driveGet(const std::string& token, const std::string& path,
+                  const nxkit::Query& query, nlohmann::json& root,
+                  std::string& error);
 
     /// 列表接口只给 next_page_token：按目录记下每页的起始 token 与已加载条数。
     std::string markerFor(const std::string& dirId, int page);
@@ -110,6 +117,8 @@ private:
     std::string refreshToken;
     std::string userId;
     std::string nickname;
+    /// 网盘接口的 x-captcha-token：登录时可能顺带拿到，过期后现领现用。
+    std::string captchaToken;
     int64_t expiresAt = 0;
 
     /// 验证码要跨两次调用（发码 -> 校验），这里记下发码时拿到的手机号与 id。

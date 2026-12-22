@@ -165,7 +165,15 @@ std::string driveError(const nxkit::HttpResult& result, const json& root) {
     if (!result.ok) {
         // token 过期时网盘接口回 401，提示用户重新登录。
         if (result.status == 401) return "未登录，请重新登录迅雷云盘";
-        return networkError(result);
+        // 其它 4xx 服务端会带上原因（例如参数不认识），显示出来便于排查。
+        if (!root.is_object()) return networkError(result);
+        std::string message = fieldString(root, "error_description");
+        if (message.empty()) message = fieldString(root, "error_message");
+        if (message.empty()) message = fieldString(root, "message");
+        if (message.empty()) message = fieldString(root, "error");
+        if (message.empty()) return networkError(result);
+        return "迅雷云盘: " + message + "（HTTP " +
+               std::to_string(result.status) + "）";
     }
     if (root.is_discarded())
         return "迅雷云盘: 服务器返回了无法解析的数据";
@@ -254,6 +262,7 @@ void ThunderDrive::loadCredentials() {
     refreshToken = this->store.get("refresh_token");
     userId = this->store.get("user_id");
     nickname = this->store.get("nickname");
+    captchaToken = this->store.get("captcha_token");
     const std::string expires = this->store.get("expires_at");
     expiresAt = expires.empty() ? 0 : (int64_t)std::strtoll(expires.c_str(),
                                                             nullptr, 10);
@@ -304,6 +313,7 @@ void ThunderDrive::clearSession() {
         refreshToken.clear();
         userId.clear();
         nickname.clear();
+        captchaToken.clear();
         expiresAt = 0;
         markers.clear();
         loadedCounts.clear();
@@ -313,6 +323,7 @@ void ThunderDrive::clearSession() {
     this->store.remove("expires_at");
     this->store.remove("user_id");
     this->store.remove("nickname");
+    this->store.remove("captcha_token");
 }
 
 bool ThunderDrive::ensureToken(std::string& token, std::string& error) {
@@ -376,6 +387,7 @@ bool ThunderDrive::fetchCaptchaToken(const std::string& action,
     client.setBaseUrl(kLoginBase);
     client.setHeader("Content-Type", "application/json");
     client.setHeader("x-client-id", kClientId);
+    client.setHeader("x-device-id", kDeviceId);
     client.setHeader("User-Agent", kUserAgent);
     client.setTimeout(20000);
 
@@ -413,6 +425,7 @@ bool ThunderDrive::authPost(const std::string& path, const json& body,
     client.setBaseUrl(kLoginBase);
     client.setHeader("Content-Type", "application/json");
     client.setHeader("x-client-id", kClientId);
+    client.setHeader("x-device-id", kDeviceId);
     client.setHeader("x-sdk-version", kSdkVersion);
     client.setHeader("x-protocol-version", kProtocolVersion);
     client.setHeader("User-Agent", kUserAgent);
@@ -447,8 +460,11 @@ void ThunderDrive::sendSmsCode(const std::string& phone,
             return callback(error);
 
         json root;
+        // device_id 一定要带：网盘接口要靠它认出这个客户端，缺了登录后列表会被
+        // 人机校验拦住（no client info found）。
         if (!authPost("/v1/auth/verification",
                       json{{"client_id", kClientId},
+                           {"device_id", kDeviceId},
                            {"phone_number", number},
                            {"target", "ANY"},
                            {"usage", "SIGN_IN"}},
@@ -517,6 +533,7 @@ void ThunderDrive::loginWithSmsCode(const std::string& phone,
         json signedIn;
         if (!authPost("/v1/auth/signin",
                       json{{"client_id", kClientId},
+                           {"device_id", kDeviceId},
                            {"username", number},
                            {"verification_code", code},
                            {"verification_token", verificationToken}},
@@ -533,6 +550,16 @@ void ThunderDrive::loginWithSmsCode(const std::string& phone,
         const int64_t expiresIn = fieldInt(signedIn, "expires_in", 7200);
         saveSession(access, refresh,
                     (int64_t)time(nullptr) + expiresIn - 60, user);
+        // 登录响应如果顺带给了人机校验令牌，先留一个，省掉第一轮重试。
+        std::string signedCaptcha = fieldString(signedIn, "captcha_token");
+        if (signedCaptcha.empty()) signedCaptcha = captcha;
+        if (!signedCaptcha.empty()) {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                captchaToken = signedCaptcha;
+            }
+            this->store.set("captcha_token", signedCaptcha);
+        }
         {
             std::lock_guard<std::mutex> lock(mutex);
             pendingPhone.clear();
@@ -609,15 +636,71 @@ void ThunderDrive::accountInfo(
 // -----------------------------------------------------------------------------
 
 nxkit::HttpClient ThunderDrive::driveClient(const std::string& token) const {
+    std::string captcha;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        captcha = captchaToken;
+    }
+
     nxkit::HttpClient client;
     client.setBaseUrl(kDriveBase);
     client.setHeader("Authorization", "Bearer " + token);
     client.setHeader("x-client-id", kClientId);
+    // 网盘接口要求带上设备号，缺了会直接 400（device_id is empty）。
+    client.setHeader("x-device-id", kDeviceId);
+    if (!captcha.empty()) client.setHeader("x-captcha-token", captcha);
     client.setHeader("Origin", kOrigin);
     client.setHeader("Referer", kReferer);
     client.setHeader("User-Agent", kUserAgent);
     client.setTimeout(20000);
     return client;
+}
+
+bool ThunderDrive::refreshCaptchaToken(const std::string& action,
+                                       std::string& error) {
+    std::string user;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        user = userId;
+    }
+    json meta = json::object();
+    if (!user.empty()) meta["user_id"] = user;
+
+    std::string token;
+    if (!this->fetchCaptchaToken(action, meta, token, error)) return false;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        captchaToken = token;
+    }
+    this->store.set("captcha_token", token);
+    return true;
+}
+
+bool ThunderDrive::driveGet(const std::string& token, const std::string& path,
+                            const nxkit::Query& query, json& root,
+                            std::string& error) {
+    nxkit::HttpClient client = this->driveClient(token);
+    nxkit::HttpResult result = client.get(path, query);
+    root = result.json();
+    error = driveError(result, root);
+    if (error.empty()) return true;
+
+    // error_code 9 = 人机校验令牌过期：重新领一个令牌再试一次。
+    const bool captchaExpired =
+        fieldInt(root, "error_code", 0) == 9 ||
+        fieldString(root, "error") == "captcha_invalid";
+    if (!captchaExpired) return false;
+
+    std::string captchaError;
+    if (!this->refreshCaptchaToken("GET:" + path, captchaError)) {
+        error = captchaError;
+        return false;
+    }
+    client = this->driveClient(token);
+    result = client.get(path, query);
+    root = result.json();
+    error = driveError(result, root);
+    return error.empty();
 }
 
 std::string ThunderDrive::markerFor(const std::string& dirId, int page) {
@@ -666,7 +749,8 @@ void ThunderDrive::listFiles(
 
         int size = pageSize <= 0 ? 100 : pageSize;
         if (size > 100) size = 100;
-        // page_size 是新版参数，limit 是 alist 在用的旧参数，两个都给上。
+        // 只发 alist 验证过的参数：迅雷这边多一个不认识的查询参数就会回 400
+        // （page_size 就是踩过的坑），分页只认 limit + page_token。
         nxkit::Query query = {
             {"space", ""},
             {"__type", "drive"},
@@ -675,18 +759,13 @@ void ThunderDrive::listFiles(
             {"parent_id", parent},
             {"page_token", pageToken},
             {"with_audit", "true"},
-            {"page_size", std::to_string(size)},
             {"limit", std::to_string(size)},
             {"filters", kFilters},
         };
 
-        nxkit::HttpClient client = this->driveClient(token);
-        nxkit::HttpResult result = client.get("/files", query);
-        json root = result.json();
-        error = driveError(result, root);
-        if (!error.empty()) {
-            if (isAuthError(error) && result.status == 401)
-                clearSession();
+        json root;
+        if (!this->driveGet(token, "/files", query, root, error)) {
+            if (isAuthError(error)) clearSession();
             return callback(std::vector<DriveFile>{}, -1, error);
         }
 
@@ -729,11 +808,9 @@ void ThunderDrive::downloadInfo(
         std::string error;
         if (!ensureToken(token, error)) return callback("", "", error);
 
-        nxkit::HttpClient client = this->driveClient(token);
-        nxkit::HttpResult result = client.get("/files/" + fileId);
-        json root = result.json();
-        error = driveError(result, root);
-        if (!error.empty()) return callback("", "", error);
+        json root;
+        if (!this->driveGet(token, "/files/" + fileId, {}, root, error))
+            return callback("", "", error);
 
         std::string url = fieldString(root, "web_content_link");
         if (url.empty()) {
