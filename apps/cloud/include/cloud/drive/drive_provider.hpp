@@ -105,6 +105,25 @@ public:
     /// True when qrToken() returns an image url instead of QR text content.
     virtual bool qrContentIsImage() const { return false; }
 
+    // --- 短信验证码登录 ------------------------------------------------------
+    /// 没有扫码入口的网盘（移动云盘、迅雷）改用手机号 + 短信验证码登录，
+    /// 登录页会换成输入手机号的表单。
+    using SmsCallback = std::function<void(const std::string& error)>;
+    virtual bool supportsSmsLogin() const { return false; }
+    /// 给手机号发一条登录验证码。
+    virtual void sendSmsCode(const std::string& phone, SmsCallback callback) {
+        (void)phone;
+        callback("cloud/sms/unsupported");
+    }
+    /// 用验证码换登录凭证，成功后凭证已经落盘。
+    virtual void loginWithSmsCode(const std::string& phone,
+                                  const std::string& code,
+                                  SmsCallback callback) {
+        (void)phone;
+        (void)code;
+        callback("cloud/sms/unsupported");
+    }
+
     // --- Account -------------------------------------------------------------
     virtual void accountInfo(
         std::function<void(const AccountInfo& info, const std::string& error)>

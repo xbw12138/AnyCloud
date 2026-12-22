@@ -13,6 +13,7 @@
 #include "cloud/drive/drive_manager.hpp"
 #include "cloud/drive/smb_drive.hpp"
 #include "cloud/pages/smb_login_view.hpp"
+#include "cloud/pages/sms_login_view.hpp"
 #include "cloud/pages/webdav_login_view.hpp"
 #include "cloud/pages/jellyfin_login_view.hpp"
 #include "cloud/ui/now_playing_overlay.hpp"
@@ -91,6 +92,17 @@ brls::View* LoginPage::createContentView() {
                 connectionId = smb->connectionId();
             page->addView(new SmbLoginView(connectionId));
         }
+        attachNowPlayingOverlay(page);
+        return page;
+    }
+
+    // 没有扫码入口的网盘（移动云盘 / 迅雷）用手机号 + 验证码表单。
+    if (provider && provider->supportsSmsLogin()) {
+        brls::Box* page = new brls::Box(brls::Axis::COLUMN);
+        page->setGrow(1);
+        page->setAlignItems(brls::AlignItems::CENTER);
+        page->setJustifyContent(brls::JustifyContent::CENTER);
+        page->addView(new SmsLoginView());
         attachNowPlayingOverlay(page);
         return page;
     }

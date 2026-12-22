@@ -15,7 +15,9 @@
 #include "cloud/drive/quark_drive.hpp"
 #include "cloud/drive/smb_bridge.hpp"
 #include "cloud/drive/smb_drive.hpp"
+#include "cloud/drive/thunder_drive.hpp"
 #include "cloud/drive/webdav_drive.hpp"
+#include "cloud/drive/yun139_drive.hpp"
 #include "nxkit/auth_store.hpp"
 
 namespace cloud {
@@ -35,6 +37,8 @@ const KindEntry kKinds[] = {
     {"115", "115网盘"},
     {"baidu", "百度网盘"},
     {"189", "天翼云盘"},
+    {"139", "移动云盘"},
+    {"xunlei", "迅雷云盘"},
     {"smb", "网络邻居(smb)"},
     {"webdav", "WebDAV"},
     {"jellyfin", "Jellyfin / Emby"},
@@ -47,6 +51,8 @@ std::shared_ptr<DriveProvider> createProvider(const Connection& connection) {
     if (kind == "115") return std::make_shared<Drive115>(connection);
     if (kind == "baidu") return std::make_shared<BaiduDrive>(connection);
     if (kind == "189") return std::make_shared<CtyunDrive>(connection);
+    if (kind == "139") return std::make_shared<Yun139Drive>(connection);
+    if (kind == "xunlei") return std::make_shared<ThunderDrive>(connection);
     if (kind == "smb") return std::make_shared<SmbDrive>(connection);
     if (kind == "webdav") return std::make_shared<WebDavDrive>(connection);
     if (kind == "jellyfin") return std::make_shared<JellyfinDrive>(connection);

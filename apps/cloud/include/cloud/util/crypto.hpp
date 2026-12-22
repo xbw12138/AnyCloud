@@ -23,6 +23,9 @@ std::string sha1Hex(const std::string& data);
 /// HMAC-SHA1 (hex). 天翼云盘给每个请求签名用。
 std::string hmacSha1Hex(const std::string& key, const std::string& data);
 
+/// AES-128-ECB 解密（PKCS7 去填充），输入 hex 文本，key 为 16 字节 ASCII。
+std::string aes128EcbDecryptHex(const std::string& hex, const std::string& key);
+
 /// Streaming hash over a local file (used by the upload APIs, which need the
 /// MD5 of each 4 MB slice / the SHA1 of the whole file without loading it).
 /// Returns an empty string when the file cannot be read.

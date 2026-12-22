@@ -807,5 +807,23 @@
     "err_thread": "无法创建共享线程"
   },
   "applet_warning": "AnyCloud 不能从「相册」启动。\n\n相册启动（Applet 模式）能用的内存只有正常启动的一小部分，播放视频会把整机弄崩。\n\n请按 A 退出本程序，回到主界面用 AnyCloud 图标启动；没有图标时，可按住 R 启动任意游戏，再从弹出的菜单里打开 AnyCloud。",
-  "applet_exit": "退出"
+  "applet_exit": "退出",
+  "sms": {
+    "title": "手机号登录",
+    "phone": "手机号",
+    "phone_value": "11 位手机号",
+    "code": "验证码",
+    "code_value": "短信里的 6 位数字",
+    "hint": "先发送验证码，收到后填进来再登录。",
+    "send": "发送验证码",
+    "sending": "正在发送…",
+    "sent": "验证码已发送，请查看短信",
+    "login": "登录",
+    "logging": "正在登录…",
+    "edit": "编辑",
+    "required": "请填写手机号和验证码",
+    "phone_required": "请先填写 11 位手机号",
+    "success": "登录成功",
+    "unsupported": "该网盘不支持短信登录"
+  }
 }

@@ -807,5 +807,23 @@
     "err_thread": "Could not start the share thread"
   },
   "applet_warning": "AnyCloud cannot run from the Album.\n\nAlbum (applet) launches only get a fraction of the normal memory, and video playback crashes the console.\n\nPress A to exit, then start AnyCloud from its home menu icon; if there is no icon, hold R while starting any game and open AnyCloud from the menu.",
-  "applet_exit": "Exit"
+  "applet_exit": "Exit",
+  "sms": {
+    "title": "Sign in with phone",
+    "phone": "Phone",
+    "phone_value": "11-digit phone number",
+    "code": "Code",
+    "code_value": "6 digits from the SMS",
+    "hint": "Send a code first, then enter it here to sign in.",
+    "send": "Send code",
+    "sending": "Sending…",
+    "sent": "Code sent, check your messages",
+    "login": "Sign in",
+    "logging": "Signing in…",
+    "edit": "Edit",
+    "required": "Phone and code are required",
+    "phone_required": "Enter an 11-digit phone number",
+    "success": "Signed in",
+    "unsupported": "This drive has no SMS login"
+  }
 }
