@@ -63,6 +63,16 @@ std::string firstGlyph(const std::string& text) {
     return text.substr(0, length);
 }
 
+/// 从相册（Album）启动是 Applet 模式，堆上限只有正式应用的一小部分：
+/// 连 libmpv 的句柄和渲染缓冲都创建不出来，任何播放路径都会把整机带崩。
+bool isAppletMode() {
+#ifdef __SWITCH__
+    return appletGetAppletType() != AppletType_Application;
+#else
+    return false;
+#endif
+}
+
 }  // namespace
 
 /// NanoVG text measurement for the hand-drawn audio layout.
@@ -1265,6 +1275,8 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
     if (this->playlistIndex >= this->playlist.size())
         this->playlistIndex = this->playlist.size() - 1;
     this->file = this->playlist[this->playlistIndex];
+    // 相册启动时先标记为「已拦截」：下面连 MPVCore 都不能创建。
+    this->appletBlocked = isAppletMode();
     // Only a queue that parsed into distinct episode numbers gets numbered in
     // the UI; anything else keeps plain names.
     this->episodeQueue = !this->isAudio && playlistHasEpisodes(this->playlist);
@@ -1325,10 +1337,12 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
 
         // Publish the track so the shell can show its "now playing" overlay
         // once this page is closed.
-        MusicSession::instance().attach();
-        MusicSession::instance().setTrack(current.title, current.artist,
-                                          this->provider, this->playlist,
-                                          this->playlistIndex);
+        if (!this->appletBlocked) {
+            MusicSession::instance().attach();
+            MusicSession::instance().setTrack(current.title, current.artist,
+                                              this->provider, this->playlist,
+                                              this->playlistIndex);
+        }
         if (this->resumeInPlace) {
             // mpv keeps playing this track: no seek, the queue cursor starts
             // on the row that is actually running.
@@ -1454,6 +1468,25 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
     }
 
     attachPerfOverlay(this);
+
+    // 相册（Applet）模式：连 MPVCore 都创建不出来，注册的按键动作一按就崩。
+    // 整页保持惰性，只显示一条说明，B 返回。
+    if (this->appletBlocked) {
+        ErrorLog::instance().write("player: blocked in applet mode");
+        if (this->hintLabel) this->hintLabel->setText("");
+        this->setStatus("cloud/player/applet_mode"_i18n);
+        this->registerAction("hints/back"_i18n, brls::BUTTON_B,
+                             [](brls::View*) -> bool {
+                                 brls::Application::popActivity();
+                                 return true;
+                             });
+        brls::sync([] {
+            auto* dialog = new brls::Dialog("cloud/player/applet_mode"_i18n);
+            dialog->addButton("hints/ok"_i18n, [] {});
+            dialog->open();
+        });
+        return;
+    }
 
 #ifdef NXKIT_WITH_MPV
     // A: pause / resume. Left/Right: seek. B: exit.
@@ -1639,7 +1672,7 @@ PlayerPage::~PlayerPage() {
 #ifdef __SWITCH__
     cloud::releaseAwake("player");
 #endif
-    if (this->isAudio) {
+    if (this->isAudio && !this->appletBlocked) {
 #ifdef NXKIT_WITH_MPV
         // The page can close in three ways: the queue ran out (nothing left to
         // play), the user picked "stop" in the exit dialog, or a track is still
@@ -1662,16 +1695,20 @@ PlayerPage::~PlayerPage() {
 #endif
     }
 #ifdef NXKIT_WITH_MPV
-    auto& mpv = nxkit::MPVCore::instance();
-    mpv.getEvent()->unsubscribe(this->eventSub);
-    // Both streams publish decoder stats; drop them when the page goes away so
-    // the global HUD does not keep showing a closed file.
-    cloud::clearPlayerPerfStats();
-    if (!this->isAudio) {
-        // Music keeps playing after the page is closed, so browsing the library
-        // does not cut the track. Anything that starts a new stream replaces it.
-        mpv.stop();
-        mpv.reset();
+    // Applet 模式下 MPVCore 从未创建，这里也不能去取实例。
+    if (!this->appletBlocked) {
+        auto& mpv = nxkit::MPVCore::instance();
+        mpv.getEvent()->unsubscribe(this->eventSub);
+        // Both streams publish decoder stats; drop them when the page goes away
+        // so the global HUD does not keep showing a closed file.
+        cloud::clearPlayerPerfStats();
+        if (!this->isAudio) {
+            // Music keeps playing after the page is closed, so browsing the
+            // library does not cut the track. Anything that starts a new stream
+            // replaces it.
+            mpv.stop();
+            mpv.reset();
+        }
     }
 #endif
 }

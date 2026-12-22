@@ -349,6 +349,8 @@ private:
     int captionToken = 0;
 
     bool mpvAvailable = false;
+    /// 相册启动（Applet 模式）：整页不碰 mpv，只显示一条说明。
+    bool appletBlocked = false;
 
 #ifdef NXKIT_WITH_MPV
     nxkit::MpvEvent::Subscription eventSub;
