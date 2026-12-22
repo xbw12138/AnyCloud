@@ -825,5 +825,17 @@
     "phone_required": "Enter an 11-digit phone number",
     "success": "Signed in",
     "unsupported": "This drive has no SMS login"
+  },
+  "pairing": {
+    "title": "Sign in on your phone",
+    "starting": "Preparing the pairing page…",
+    "scan": "Scan with the phone camera, or type the address below",
+    "waiting": "Waiting for your phone…",
+    "hint": "The phone and the Switch must share one Wi-Fi. Enter your CTFile phone number and the SMS code on the page; the console finishes signing in for you.",
+    "success": "Paired",
+    "failed": "Could not open the pairing page, check the network",
+    "err_port": "Could not listen on the pairing port",
+    "err_network": "No local network, check the Wi-Fi settings",
+    "err_thread": "Could not start the pairing thread, restart the app"
   }
 }

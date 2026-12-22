@@ -9,6 +9,7 @@
 #include "cloud/drive/aliyun_drive.hpp"
 #include "cloud/drive/baidu_drive.hpp"
 #include "cloud/drive/connection_store.hpp"
+#include "cloud/drive/ctfile_drive.hpp"
 #include "cloud/drive/ctyun_drive.hpp"
 #include "cloud/drive/drive115.hpp"
 #include "cloud/drive/jellyfin_drive.hpp"
@@ -39,6 +40,7 @@ const KindEntry kKinds[] = {
     {"189", "天翼云盘"},
     {"139", "移动云盘"},
     {"xunlei", "迅雷云盘"},
+    {"ctfile", "城通网盘"},
     {"smb", "网络邻居(smb)"},
     {"webdav", "WebDAV"},
     {"jellyfin", "Jellyfin / Emby"},
@@ -53,6 +55,7 @@ std::shared_ptr<DriveProvider> createProvider(const Connection& connection) {
     if (kind == "189") return std::make_shared<CtyunDrive>(connection);
     if (kind == "139") return std::make_shared<Yun139Drive>(connection);
     if (kind == "xunlei") return std::make_shared<ThunderDrive>(connection);
+    if (kind == "ctfile") return std::make_shared<CtfileDrive>(connection);
     if (kind == "smb") return std::make_shared<SmbDrive>(connection);
     if (kind == "webdav") return std::make_shared<WebDavDrive>(connection);
     if (kind == "jellyfin") return std::make_shared<JellyfinDrive>(connection);

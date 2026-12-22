@@ -124,6 +124,21 @@ public:
         callback("cloud/sms/unsupported");
     }
 
+    // --- 手机网页配对 --------------------------------------------------------
+    /// 既没有扫码入口、也没有能在 Switch 上敲的登录表单的网盘（城通）改用
+    /// 手机网页配对：Switch 在局域网里起一个小网页，用户在手机上完成登录，
+    /// 凭据直接写回主机，不用在手柄上输长串密钥。
+    virtual bool supportsPairing() const { return false; }
+    /// 手机要访问的地址，startPairing() 成功后才有值。
+    virtual std::string pairingUrl() const { return std::string(); }
+    /// 启动配对页并开始等待；登录完成时回调一次，error 为空表示成功。
+    virtual void startPairing(
+        std::function<void(const std::string& error)> callback) {
+        (void)callback;
+    }
+    /// 关掉配对页（离开登录页时调用）。
+    virtual void stopPairing() {}
+
     // --- Account -------------------------------------------------------------
     virtual void accountInfo(
         std::function<void(const AccountInfo& info, const std::string& error)>

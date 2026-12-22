@@ -16,6 +16,7 @@
 #include "cloud/pages/sms_login_view.hpp"
 #include "cloud/pages/webdav_login_view.hpp"
 #include "cloud/pages/jellyfin_login_view.hpp"
+#include "cloud/pages/pairing_login_view.hpp"
 #include "cloud/ui/now_playing_overlay.hpp"
 #include "cloud/util/error_log.hpp"
 #include "nxkit/http_client.hpp"
@@ -103,6 +104,16 @@ brls::View* LoginPage::createContentView() {
         page->setAlignItems(brls::AlignItems::CENTER);
         page->setJustifyContent(brls::JustifyContent::CENTER);
         page->addView(new SmsLoginView());
+        attachNowPlayingOverlay(page);
+        return page;
+    }
+
+    // 城通网盘连表单里的登录接口都要求浏览器算出来的校验值，只能在手机上
+    // 开一个配对网页登录，凭据由主机自己换回来。
+    if (provider && provider->supportsPairing()) {
+        brls::Box* page = new brls::Box(brls::Axis::COLUMN);
+        page->setGrow(1);
+        page->addView(new PairingLoginView());
         attachNowPlayingOverlay(page);
         return page;
     }

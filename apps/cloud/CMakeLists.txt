@@ -236,6 +236,7 @@ nxkit_add_app(cloud
         source/drive/aliyun_drive.cpp
         source/drive/baidu_drive.cpp
         source/drive/connection_store.cpp
+        source/drive/ctfile_drive.cpp
         source/drive/ctyun_drive.cpp
         source/drive/drive115.cpp
         source/drive/download_manager.cpp
@@ -257,6 +258,7 @@ nxkit_add_app(cloud
         source/drive/yun139_drive.cpp
         source/pages/login_page.cpp
         source/pages/jellyfin_login_view.cpp
+        source/pages/pairing_login_view.cpp
         source/pages/smb_login_view.cpp
         source/pages/sms_login_view.cpp
         source/pages/webdav_login_view.cpp
