@@ -770,7 +770,7 @@ void showProviderPicker(std::function<void()> onChanged) {
     // One entry per drive type: saved SMB shares are accounts of "smb" and are
     // picked from the account list instead of cluttering this menu.
     static const char* kinds[] = {"quark", "aliyun",  "115",    "baidu", "189",
-                                  "139",   "xunlei",  "ctfile", "smb",   "webdav",
+                                  "139",   "ctfile",  "smb",    "webdav",
                                   "jellyfin"};
     std::vector<std::string> names;
     std::vector<std::shared_ptr<DriveProvider>> targets;
