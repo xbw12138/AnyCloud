@@ -2,12 +2,12 @@
 // cloud: 城通网盘 (ctfile.com) provider.
 //
 // 城通网盘只开放 rest.ctfile.com/v1 这一套 JSON 接口，所有请求都要带 session。
-// session 不能扫码拿，账号密码 / 短信登录又要先有一份浏览器算出来的
-// vc_checksum，所以在主机上直接登录不现实。
+// 它的扫码接口没有对外，/user/auth/login 与 login_sms_code 对第三方客户端一律
+// 回 410「请升级客户端」，所以在主机上直接登录走不通。
 //
 // 登录因此走「手机网页配对」：Switch 在局域网里起一个只服务配对的小网页，
-// 用户用手机打开后填手机号、收短信验证码；主机替他调 /user/auth/login 拿到
-// token（就是后续请求要带的 session），校验通过后落盘并通知登录页。
+// 用户用手机登录城通后台、从「开放接口登录密钥管理」复制 session，粘到网页里
+// 提交；主机用 /user/info/profile 验一次后落盘，手柄上不需要敲任何东西。
 //
 
 #include "cloud/drive/ctfile_drive.hpp"
@@ -156,6 +156,37 @@ std::string trimText(const std::string& text) {
     return text.substr(begin, end - begin);
 }
 
+/// 手机粘过来的可能只是密钥本身，也可能是后台页面复制的
+/// {"session":"..."} 或 session=... 这种片段，这里统一抠出 token。
+std::string normalizeSession(const std::string& raw) {
+    std::string text = trimText(raw);
+    if (text.empty()) return std::string();
+
+    std::string lower = text;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return (char)std::tolower(c); });
+    std::string value = text;
+    for (const char* marker : {"session", "token"}) {
+        const size_t mark = lower.find(marker);
+        if (mark == std::string::npos) continue;
+        value = text.substr(mark + std::string(marker).size());
+        const size_t equal = value.find_first_of("=:");
+        if (equal != std::string::npos && equal <= 4)
+            value = value.substr(equal + 1);
+        break;
+    }
+
+    std::string out;
+    for (char c : value) {
+        if (c == '&') break;
+        if (c == '"' || c == '\'' || c == '{' || c == '}' || c == ',' ||
+            std::isspace((unsigned char)c) != 0)
+            continue;
+        out += c;
+    }
+    return out;
+}
+
 // -----------------------------------------------------------------------------
 // 配对网页：局域网里只服务一台手机的极简 http 服务
 // -----------------------------------------------------------------------------
@@ -266,6 +297,13 @@ button{width:100%;height:50px;margin-top:18px;border:0;border-radius:12px;backgr
 color:#fff;font-size:16px;font-weight:600;-webkit-appearance:none}
 button:disabled{opacity:.5}
 button.ghost{background:#eef7f3;color:#0f9c73;margin-top:10px}
+textarea{width:100%;padding:12px 14px;font-size:15px;line-height:1.5;border:1px solid #e5e7eb;
+border-radius:12px;background:#f9fafb;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+resize:vertical;-webkit-appearance:none;appearance:none}
+textarea:focus{outline:none;border-color:#14be8c;background:#fff}
+a{color:#0f9c73}
+.steps{margin:14px 0 0;padding-left:18px;color:#4b5563;font-size:14px}
+.steps li{margin:6px 0}
 .status{margin-top:14px;font-size:14px;min-height:21px;color:#6b7280}
 .status.err{color:#e25656}
 .ok{text-align:center;padding:18px 0 8px}
@@ -278,19 +316,16 @@ background:#eef7f3;color:#14be8c;font-size:34px}
 <div class="card">
   <div class="brand">ANYCLOUD · 城通网盘</div>
   <div id="form">
-    <h1>手机登录，Switch 自动接管</h1>
-    <p class="lead">用城通账号的手机号登录，成功后不用再回主机操作。</p>
-    <div id="step1">
-      <label for="phone">手机号</label>
-      <input id="phone" type="tel" inputmode="numeric" maxlength="11" placeholder="11 位手机号" autocomplete="tel">
-      <button id="send">发送验证码</button>
-    </div>
-    <div id="step2" class="hide">
-      <label for="code">短信验证码</label>
-      <input id="code" type="tel" inputmode="numeric" maxlength="6" placeholder="6 位验证码" autocomplete="one-time-code">
-      <button id="login">登录并完成配对</button>
-      <button id="resend" class="ghost">重新发送验证码</button>
-    </div>
+    <h1>城通网盘配对</h1>
+    <p class="lead">在手机上登录城通后台，把开放接口密钥粘贴进来，Switch 会自动完成登录。</p>
+    <ol class="steps">
+      <li>打开 <a href="https://my.ctfile.com/" target="_blank" rel="noopener">my.ctfile.com</a> 并登录（账号密码或短信验证都行）。</li>
+      <li>进入「开放接口登录密钥管理」，生成或复制里面的 session 密钥。</li>
+      <li>回到本页，长按输入框粘贴，然后点「完成配对」。</li>
+    </ol>
+    <label for="session">接口密钥</label>
+    <textarea id="session" rows="3" placeholder="粘贴 session 密钥" autocomplete="off" spellcheck="false"></textarea>
+    <button id="submit">完成配对</button>
     <div id="status" class="status"></div>
   </div>
   <div id="done" class="hide ok">
@@ -301,68 +336,36 @@ background:#eef7f3;color:#14be8c;font-size:34px}
   <div class="foot">凭据只写入这台 Switch，不会上传到别处。</div>
 </div>
 <script>
-var step1 = document.getElementById("step1");
-var step2 = document.getElementById("step2");
+var session = document.getElementById("session");
 var status = document.getElementById("status");
-var phone = document.getElementById("phone");
-var code = document.getElementById("code");
+var button = document.getElementById("submit");
 
 function show(text, isError) {
   status.textContent = text || "";
   status.className = "status" + (isError ? " err" : "");
 }
-function busy(state) {
-  var list = document.querySelectorAll("button");
-  for (var i = 0; i < list.length; i++) list[i].disabled = state;
-}
-function validPhone() {
-  return /^1\d{10}$/.test(phone.value.trim());
-}
-async function post(path, data) {
-  var res = await fetch(path, {
-    method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify(data)
-  });
-  return res.json();
-}
-async function sendCode() {
-  if (!validPhone()) { show("请填写 11 位手机号", true); return; }
-  busy(true);
-  show("正在发送验证码…");
+async function pair() {
+  var value = session.value.trim();
+  if (value.length < 8) { show("请先粘贴接口密钥", true); return; }
+  button.disabled = true;
+  show("正在校验密钥…");
   try {
-    var r = await post("/api/send", {phone: phone.value.trim()});
-    if (!r.ok) { show(r.message || "发送失败，请重试", true); return; }
-    step1.classList.add("hide");
-    step2.classList.remove("hide");
-    show("验证码已发送，请查看短信");
-    code.focus();
-  } catch (e) {
-    show("连接中断，请确认手机和 Switch 在同一 Wi-Fi", true);
-  } finally {
-    busy(false);
-  }
-}
-async function login() {
-  if (!validPhone()) { show("请填写 11 位手机号", true); return; }
-  if (code.value.trim().length < 4) { show("请填写短信里的验证码", true); return; }
-  busy(true);
-  show("正在登录…");
-  try {
-    var r = await post("/api/login", {phone: phone.value.trim(), code: code.value.trim()});
-    if (!r.ok) { show(r.message || "登录失败，请重试", true); return; }
+    var res = await fetch("/api/pair", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({session: value})
+    });
+    var r = await res.json();
+    if (!r.ok) { show(r.message || "配对失败，请重试", true); return; }
     document.getElementById("form").classList.add("hide");
     document.getElementById("done").classList.remove("hide");
   } catch (e) {
     show("连接中断，请确认手机和 Switch 在同一 Wi-Fi", true);
   } finally {
-    busy(false);
+    button.disabled = false;
   }
 }
-document.getElementById("send").onclick = sendCode;
-document.getElementById("resend").onclick = sendCode;
-document.getElementById("login").onclick = login;
-code.addEventListener("keydown", function (e) { if (e.key === "Enter") login(); });
+button.onclick = pair;
 </script>
 </body></html>
 )PAIR";
@@ -546,10 +549,7 @@ private:
         }
 
         std::string action;
-        if (path == "/api/send")
-            action = "send";
-        else if (path == "/api/login")
-            action = "login";
+        if (path == "/api/pair") action = "pair";
         if (action.empty()) {
             replyJson(fd, pairError("页面不存在"));
             return;
@@ -648,12 +648,9 @@ void CtfileDrive::startPairing(
 
     std::string error;
     const std::string url = PairServer::instance().start(
-        [this, alive = this->alive](const std::string& action, const json& body) {
+        [this, alive = this->alive](const std::string&, const json& body) {
             if (!*alive) return pairError("主机已经停止等待");
-            if (action == "send")
-                return this->pairSendCode(trimText(jsonText(body, "phone")));
-            return this->pairLogin(trimText(jsonText(body, "phone")),
-                                   trimText(jsonText(body, "code")));
+            return this->pairSubmit(jsonText(body, "session"));
         },
         error);
 
@@ -671,59 +668,24 @@ void CtfileDrive::stopPairing() {
     this->pairCallback = nullptr;
 }
 
-json CtfileDrive::pairSendCode(const std::string& phone) {
-    if (phone.size() != 11 || !isDigits(phone))
-        return pairError("请填写 11 位手机号");
-
-    json out;
-    std::string error;
-    if (!this->postRaw("", "/user/auth/login_sms_code", {{"phone", phone}}, out,
-                       error))
-        return pairError(error);
-
-    const std::string timestamp = jsonString(out.value("vc_timestamp", json()));
-    const std::string checksum = jsonString(out.value("vc_checksum", json()));
-    if (timestamp.empty() || checksum.empty())
-        return pairError("城通网盘没有返回验证码信息，请稍后重试");
-
-    {
-        std::lock_guard<std::mutex> lock(this->mutex);
-        this->pendingPhone = phone;
-        this->pendingTimestamp = timestamp;
-        this->pendingChecksum = checksum;
-    }
-    return json{{"ok", true}};
-}
-
-json CtfileDrive::pairLogin(const std::string& phone, const std::string& code) {
-    if (code.empty()) return pairError("请填写短信验证码");
-
-    std::string timestamp;
-    std::string checksum;
-    {
-        std::lock_guard<std::mutex> lock(this->mutex);
-        if (this->pendingPhone != phone || this->pendingChecksum.empty())
-            return pairError("验证码已失效，请重新发送");
-        timestamp = this->pendingTimestamp;
-        checksum = this->pendingChecksum;
+json CtfileDrive::pairSubmit(const std::string& raw) {
+    const std::string token = normalizeSession(raw);
+    if (token.size() < 16)
+        return pairError("没有读到完整的密钥，请回后台重新复制一次");
+    for (char c : token) {
+        if (std::isalnum((unsigned char)c) == 0)
+            return pairError("密钥里有无法识别的字符，请整段重新复制");
     }
 
-    json out;
-    std::string error;
-    json body = {{"phone", phone}, {"verifyCode", code}};
-    body["vc_timestamp"] = (int64_t)std::strtoll(timestamp.c_str(), nullptr, 10);
-    body["vc_checksum"] = checksum;
-    if (!this->postRaw("", "/user/auth/login", body, out, error))
-        return pairError(error);
-
-    const std::string token = jsonString(out.value("token", json()));
-    if (token.empty()) return pairError("城通网盘没有返回登录凭据，请重试");
-
-    // 拿 profile 验一次 token，顺便把昵称记下来给「我的」页用。
+    // 用 profile 验一次密钥，顺便把昵称记下来给「我的」页用。
     json profile;
+    std::string error;
     if (!this->postRaw(token, "/user/info/profile", json::object(), profile,
-                       error))
+                       error)) {
+        if (error.find("未登录") != std::string::npos)
+            return pairError("密钥无效或已过期，请回后台重新复制");
         return pairError(error);
+    }
     std::string name = jsonString(profile.value("nick_name", json()));
     if (name.empty()) name = jsonString(profile.value("username", json()));
 
@@ -731,9 +693,6 @@ json CtfileDrive::pairLogin(const std::string& phone, const std::string& code) {
         std::lock_guard<std::mutex> lock(this->mutex);
         this->store.set("session", token);
         if (!name.empty()) this->store.set("nickname", name);
-        this->pendingChecksum.clear();
-        this->pendingTimestamp.clear();
-        this->pendingPhone.clear();
     }
 
     std::function<void(const std::string&)> callback;

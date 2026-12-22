@@ -16,10 +16,11 @@
 
 namespace cloud {
 
-/// 城通网盘只有 rest.ctfile.com/v1 这一套接口：没有二维码，账号密码/短信接口
-/// 又要求先在浏览器拿到 vc_checksum，所以登录走「手机网页配对」——Switch 在
-/// 局域网起一个小网页，用户在手机上填手机号 + 短信验证码，主机替他把
-/// /user/auth/login 走完，拿到的 token 就是之后每个请求要带的 session。
+/// 城通网盘只有 rest.ctfile.com/v1 这一套接口，每个请求都要带 session。它的
+/// 扫码接口没有对外，账号密码 / 短信登录接口（/user/auth/*）对第三方客户端
+/// 一律回 410「请升级客户端」，所以只能在手机上走后台的「开放接口登录密钥
+/// 管理」：Switch 在局域网起一个小网页，手机登录后台复制 session 粘进去，
+/// 主机校验后落盘，手柄上不需要敲任何东西。
 class CtfileDrive : public DriveProvider {
 public:
     explicit CtfileDrive(const Connection& connection);
@@ -93,9 +94,8 @@ private:
     bool call(const std::string& path, const nlohmann::json& body,
               nlohmann::json& out, std::string& error) const;
 
-    /// 配对网页的两步：发验证码、用验证码换 session，返回给网页的 JSON。
-    nlohmann::json pairSendCode(const std::string& phone);
-    nlohmann::json pairLogin(const std::string& phone, const std::string& code);
+    /// 配对网页提交上来的 session：校验通过就落盘，返回给网页的 JSON。
+    nlohmann::json pairSubmit(const std::string& raw);
 
     /// 拉一整层（子目录 + 文件），成功时写进缓存。
     bool fetchFolder(const std::string& dirId, std::vector<DriveFile>& files,
@@ -107,10 +107,6 @@ private:
     /// 配对线程不该在 provider 已经销毁后再碰它。
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
     std::function<void(const std::string& error)> pairCallback;
-    /// 配对时发验证码拿到的校验信息，登录那一步要一起提交。
-    std::string pendingPhone;
-    std::string pendingTimestamp;
-    std::string pendingChecksum;
 
     /// 城通一次返回整层目录，翻页时从缓存里切片，避免重复请求。
     mutable std::mutex cacheMutex;

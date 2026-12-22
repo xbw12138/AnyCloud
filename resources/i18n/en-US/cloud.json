@@ -831,7 +831,7 @@
     "starting": "Preparing the pairing page…",
     "scan": "Scan with the phone camera, or type the address below",
     "waiting": "Waiting for your phone…",
-    "hint": "The phone and the Switch must share one Wi-Fi. Enter your CTFile phone number and the SMS code on the page; the console finishes signing in for you.",
+    "hint": "The phone and the Switch must share one Wi-Fi. Sign in to the CTFile console on the page, copy the session from 「开放接口登录密钥管理」 and paste it; the console stores it for you.",
     "success": "Paired",
     "failed": "Could not open the pairing page, check the network",
     "err_port": "Could not listen on the pairing port",
