@@ -20,6 +20,9 @@ std::string base64Decode(const std::string& data);
 std::string md5Hex(const std::string& data);
 std::string sha1Hex(const std::string& data);
 
+/// HMAC-SHA1 (hex). 天翼云盘给每个请求签名用。
+std::string hmacSha1Hex(const std::string& key, const std::string& data);
+
 /// Streaming hash over a local file (used by the upload APIs, which need the
 /// MD5 of each 4 MB slice / the SHA1 of the whole file without loading it).
 /// Returns an empty string when the file cannot be read.

@@ -245,6 +245,40 @@ std::string sha1HexImpl(const std::string& data) {
     return sha1Finish(ctx);
 }
 
+/// 把 40 位十六进制摘要还原成 20 字节，HMAC 的内层结果还要再喂给外层。
+void digestBytes(const std::string& hex, unsigned char* out) {
+    for (size_t i = 0; i + 1 < hex.size() && i / 2 < 20; i += 2)
+        out[i / 2] = (unsigned char)std::stoi(hex.substr(i, 2), nullptr, 16);
+}
+
+std::string hmacSha1HexImpl(const std::string& key, const std::string& data) {
+    unsigned char normalized[64] = {};
+    if (key.size() > 64) {
+        const std::string hashed = sha1HexImpl(key);
+        digestBytes(hashed, normalized);
+    } else {
+        std::memcpy(normalized, key.data(), key.size());
+    }
+
+    unsigned char inner[64];
+    unsigned char outer[64];
+    for (int i = 0; i < 64; i++) {
+        inner[i] = (unsigned char)(normalized[i] ^ 0x36);
+        outer[i] = (unsigned char)(normalized[i] ^ 0x5c);
+    }
+
+    Sha1Context first;
+    sha1Update(first, inner, 64);
+    sha1Update(first, (const unsigned char*)data.data(), data.size());
+    unsigned char digest[20] = {};
+    digestBytes(sha1Finish(first), digest);
+
+    Sha1Context second;
+    sha1Update(second, outer, 64);
+    sha1Update(second, digest, 20);
+    return sha1Finish(second);
+}
+
 // -----------------------------------------------------------------------------
 // 115 "m115" payload (RSA + XOR + base64)
 // -----------------------------------------------------------------------------
@@ -560,6 +594,10 @@ std::string base64Decode(const std::string& data) {
 std::string md5Hex(const std::string& data) { return md5HexImpl(data); }
 
 std::string sha1Hex(const std::string& data) { return sha1HexImpl(data); }
+
+std::string hmacSha1Hex(const std::string& key, const std::string& data) {
+    return hmacSha1HexImpl(key, data);
+}
 
 namespace {
 

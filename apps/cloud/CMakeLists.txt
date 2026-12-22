@@ -236,6 +236,7 @@ nxkit_add_app(cloud
         source/drive/aliyun_drive.cpp
         source/drive/baidu_drive.cpp
         source/drive/connection_store.cpp
+        source/drive/ctyun_drive.cpp
         source/drive/drive115.cpp
         source/drive/download_manager.cpp
         source/drive/drive_manager.cpp
