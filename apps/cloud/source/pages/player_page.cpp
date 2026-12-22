@@ -1681,6 +1681,20 @@ void PlayerPage::play() {
         this->setStatus("cloud/player/unavailable"_i18n);
         return;
     }
+#ifdef __SWITCH__
+    // 相册（Applet）模式内存装不下解码器，真去 load 会整机崩溃：
+    // 这里直接拦下并弹窗说明怎么正常启动。
+    if (appletGetAppletType() != AppletType_Application) {
+        ErrorLog::instance().write("player: blocked in applet mode");
+        this->setStatus("cloud/player/applet_mode"_i18n);
+        brls::sync([] {
+            auto* dialog = new brls::Dialog("cloud/player/applet_mode"_i18n);
+            dialog->addButton("hints/ok"_i18n, [] {});
+            dialog->open();
+        });
+        return;
+    }
+#endif
     // Breadcrumb for the error log: a native crash leaves no other trace, so
     // the last lines tell which provider / container was being opened.
     // (No names: only provider, extension and size.)

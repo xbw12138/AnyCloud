@@ -295,7 +295,8 @@
     "live_sub_progress": "Downloading the speech model… {0}%",
     "live_sub_extracting": "Unpacking the speech model…",
     "live_sub_no_audio": "This file has no recognizable audio track",
-    "live_sub_failed": "Live subtitles could not start"
+    "live_sub_failed": "Live subtitles could not start",
+    "applet_mode": "Not enough memory in applet mode - video playback is disabled. Launch from the home menu icon, or hold R while starting a game."
   },
   "image": {
     "loading": "Loading…",
@@ -805,5 +806,6 @@
   "share": {
     "err_port": "Could not listen on a share port",
     "err_thread": "Could not start the share thread"
-  }
+  },
+  "applet_warning": "AnyCloud was launched from the Album (applet mode), which has far less memory. Video playback will crash while decoding. Launch AnyCloud from its home menu icon, or hold R while starting a game and then open it."
 }

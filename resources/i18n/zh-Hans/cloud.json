@@ -295,7 +295,8 @@
     "live_sub_progress": "正在下载语音模型… {0}%",
     "live_sub_extracting": "正在解压语音模型…",
     "live_sub_no_audio": "这个文件没有可识别的音轨",
-    "live_sub_failed": "实时字幕启动失败"
+    "live_sub_failed": "实时字幕启动失败",
+    "applet_mode": "相册启动模式内存不足，无法播放视频。请回桌面用图标启动，或按住 R 启动任意游戏后进入"
   },
   "image": {
     "loading": "加载中…",
@@ -805,5 +806,6 @@
   "share": {
     "err_port": "无法监听共享端口",
     "err_thread": "无法创建共享线程"
-  }
+  },
+  "applet_warning": "当前从「相册」启动（Applet 模式），可用内存远低于正常启动，播放视频会在解码时崩溃。建议回到主界面把 AnyCloud 添加到桌面后启动，或按住 R 启动任意游戏再进入。"
 }

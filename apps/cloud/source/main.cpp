@@ -205,6 +205,16 @@ int main(int argc, char** argv) {
                 " used=" + std::to_string((long long)usedMemory));
         }
         if (debugLogin) return new cloud::LoginPage();
+        // 相册启动（Applet 模式）的堆上限远低于正式应用，4K 硬解拿不到帧池会整机崩。
+        // 进主界面后给一次明确提示，避免用户反复以为是片源问题。
+        if (appletGetAppletType() != AppletType_Application) {
+            brls::sync([] {
+                auto* dialog =
+                    new brls::Dialog(brls::getStr("cloud/applet_warning"));
+                dialog->addButton(brls::getStr("hints/ok"), [] {});
+                dialog->open();
+            });
+        }
         return new cloud::MainActivity();
     };
 
