@@ -806,6 +806,6 @@
     "err_port": "Could not listen on a share port",
     "err_thread": "Could not start the share thread"
   },
-  "applet_warning": "AnyCloud cannot run from the Album.\n\nAlbum (applet) launches only get a fraction of the normal memory, and video playback crashes the console.\n\nPress \"Exit\" to close this app, then start AnyCloud from its home menu icon; if there is no icon, hold R while starting any game and open AnyCloud from the menu.",
+  "applet_warning": "AnyCloud cannot run from the Album.\n\nAlbum (applet) launches only get a fraction of the normal memory, and video playback crashes the console.\n\nPress A to exit, then start AnyCloud from its home menu icon; if there is no icon, hold R while starting any game and open AnyCloud from the menu.",
   "applet_exit": "Exit"
 }

@@ -806,6 +806,6 @@
     "err_port": "无法监听共享端口",
     "err_thread": "无法创建共享线程"
   },
-  "applet_warning": "AnyCloud 不能从「相册」启动。\n\n相册启动（Applet 模式）能用的内存只有正常启动的一小部分，播放视频会把整机弄崩。\n\n请按「退出」关闭本程序，回到主界面用 AnyCloud 图标启动；没有图标时，可按住 R 启动任意游戏，再从弹出的菜单里打开 AnyCloud。",
+  "applet_warning": "AnyCloud 不能从「相册」启动。\n\n相册启动（Applet 模式）能用的内存只有正常启动的一小部分，播放视频会把整机弄崩。\n\n请按 A 退出本程序，回到主界面用 AnyCloud 图标启动；没有图标时，可按住 R 启动任意游戏，再从弹出的菜单里打开 AnyCloud。",
   "applet_exit": "退出"
 }

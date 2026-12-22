@@ -206,18 +206,24 @@ int main(int argc, char** argv) {
         }
         if (debugLogin) return new cloud::LoginPage();
         // 相册启动（Applet 模式）的堆上限远低于正式应用，播放视频会整机崩，
-        // 也拦不住所有播放入口，所以在进入主界面之前直接挡住：这个弹窗
-        // 不能取消，只能退出应用，逼用户回桌面用图标启动。
+        // 也拦不住所有播放入口，所以在进入主界面之前直接挡住。
+        // 这里把这个弹窗当作唯一的 Activity 返回：主界面根本不创建，背后
+        // 没有可聚焦的内容，摇杆选不到任何东西。
+        // 不加按钮：按钮点击会走 dismiss → popActivity，而这里只有这一个
+        // Activity，pop 不掉反而会再弹一次「确定要退出吗」，直接把 A 绑成退出。
         if (appletGetAppletType() != AppletType_Application) {
-            brls::sync([] {
-                auto* dialog =
-                    new brls::Dialog(brls::getStr("cloud/applet_warning"));
-                dialog->setCancelable(false);
-                dialog->addButton(brls::getStr("cloud/applet_exit"), [] {
-                    brls::Application::quit();
-                });
-                dialog->open();
-            });
+            auto* dialog =
+                new brls::Dialog(brls::getStr("cloud/applet_warning"));
+            dialog->setCancelable(false);
+            dialog->registerAction(brls::getStr("cloud/applet_exit"),
+                                   brls::BUTTON_A, [](brls::View*) -> bool {
+                                       brls::Application::quit();
+                                       return true;
+                                   });
+            // B 吞掉，不落到框架的「确定要退出吗」。
+            dialog->registerAction("", brls::BUTTON_B,
+                                   [](brls::View*) -> bool { return true; });
+            return new brls::Activity(dialog);
         }
         return new cloud::MainActivity();
     };
