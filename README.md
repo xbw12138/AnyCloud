@@ -155,7 +155,8 @@ cmake/NXKitApp.cmake 应用打包宏（Switch 下生成 NACP + NRO）
 ## 版本与发布
 
 - 版本号在根 [CMakeLists.txt](CMakeLists.txt) 的 `VERSION_MAJOR/MINOR/REVISION`
-- 当前版本 `2.6.0`：新增天翼云盘（扫码登录 / 浏览 / 在线播放）与「继续观看」，并修复播放崩溃、打磨 4K 播放
+- 当前版本 `2.6.1`：修复 4K 片源播放中因解码器重建崩溃（重编 Switch 版 ffmpeg 并加防护）
+- `2.6.0`：新增天翼云盘（扫码登录 / 浏览 / 在线播放）与「继续观看」，并修复播放崩溃、打磨 4K 播放
 - 发布包上传到自建商店 `https://ecfun.cc`（`POST /api/v1/admin/apps/cloud/versions`，form 字段 `file` / `version` / `changelog`）；应用内「检查更新」读取同一接口的 `latest_version`
 - 商店详情里的功能介绍通过 `PUT /api/v1/admin/apps/cloud` 的 `description` 字段维护
 - GitHub Release 以版本号作 tag（如 `1.8.0`）并附上 `cloud.nro`；Homebrew App Store 上架后会按 Release 自动抓取新版本，无需重复提交表单
