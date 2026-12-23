@@ -69,13 +69,25 @@ NVGcolor colorForName(const std::string& name) {
                   (unsigned char)(52 + ((hash >> 16) & 0x3f)));
 }
 
-/// "还剩 23 分钟"，时长未知时返回空串。
-std::string remainingText(const ResumeItem& item) {
-    if (item.duration <= 0) return std::string();
-    const int minutes = (int)std::ceil(
-        std::max(0.0, item.duration - item.position) / 60.0);
-    if (minutes < 1) return "cloud/continue/less_minute"_i18n;
-    return brls::getStr("cloud/continue/left", minutes);
+/// "还剩 23 分钟 · 天翼云盘"，时长未知时只剩网盘名。
+std::string metaText(const ResumeItem& item) {
+    std::string text;
+    if (item.duration > 0) {
+        const int minutes = (int)std::ceil(
+            std::max(0.0, item.duration - item.position) / 60.0);
+        text = minutes < 1 ? "cloud/continue/less_minute"_i18n
+                           : brls::getStr("cloud/continue/left", minutes);
+    }
+    if (!item.file.provider.empty()) {
+        if (!text.empty()) text += " · ";
+        text += item.file.provider;
+    }
+    return text;
+}
+
+float progressRatio(const ResumeItem& item) {
+    if (item.duration <= 0) return 0.0f;
+    return (float)std::clamp(item.position / item.duration, 0.0, 1.0);
 }
 
 }  // namespace
@@ -107,8 +119,7 @@ std::vector<ResumeItem> gatherResumeItems(size_t limit) {
 /// 一张续播卡片：封面（没有就深色占位 + 播放图标）、标题、进度条、剩余时间。
 class ContinueWatchingRow::Card : public brls::Box {
 public:
-    Card(const ResumeItem& item, std::function<void()> onActivate)
-        : item(item), onActivate(std::move(onActivate)) {
+    Card(ContinueWatchingRow* owner, const ResumeItem& item) : owner(owner) {
         brls::Theme theme = brls::Application::getTheme();
         this->setAxis(brls::Axis::COLUMN);
         this->setWidth(kCardWidth);
@@ -125,7 +136,6 @@ public:
         this->cover->setClipsToBounds(true);
         this->cover->setJustifyContent(brls::JustifyContent::CENTER);
         this->cover->setAlignItems(brls::AlignItems::CENTER);
-        this->cover->setBackgroundColor(colorForName(item.file.name));
         this->addView(this->cover);
 
         this->glyph = new brls::Label();
@@ -154,46 +164,50 @@ public:
         this->progressFill = new brls::Box();
         this->progressFill->setHeight(4);
         this->progressFill->setBackgroundColor(theme["brls/accent"]);
-        float ratio = 0;
-        if (item.duration > 0)
-            ratio = (float)std::clamp(item.position / item.duration, 0.0, 1.0);
-        this->progressFill->setWidthPercentage(ratio * 100);
         this->progressTrack->addView(this->progressFill);
 
         brls::Box* textBox = new brls::Box(brls::Axis::COLUMN);
         textBox->setPadding(8, 11, 10, 11);
         this->addView(textBox);
 
-        brls::Label* title = new brls::Label();
-        title->setText(item.file.name);
-        title->setFontSize(14);
-        title->setSingleLine(true);
-        title->setAnimated(true);
-        title->setTextColor(theme["cloud/text"]);
-        textBox->addView(title);
+        this->titleLabel = new brls::Label();
+        this->titleLabel->setFontSize(14);
+        this->titleLabel->setSingleLine(true);
+        this->titleLabel->setAnimated(true);
+        this->titleLabel->setTextColor(theme["cloud/text"]);
+        textBox->addView(this->titleLabel);
 
-        brls::Label* meta = new brls::Label();
-        std::string text = remainingText(item);
-        if (!item.file.provider.empty()) {
-            if (!text.empty()) text += " · ";
-            text += item.file.provider;
-        }
-        meta->setText(text);
-        meta->setFontSize(11);
-        meta->setMarginTop(3);
-        meta->setSingleLine(true);
-        meta->setTextColor(theme["cloud/text_secondary"]);
-        textBox->addView(meta);
+        this->metaLabel = new brls::Label();
+        this->metaLabel->setFontSize(11);
+        this->metaLabel->setMarginTop(3);
+        this->metaLabel->setSingleLine(true);
+        this->metaLabel->setTextColor(theme["cloud/text_secondary"]);
+        textBox->addView(this->metaLabel);
 
         this->registerAction("hints/ok"_i18n, brls::BUTTON_A,
                              [this](brls::View*) {
-                                 if (this->onActivate) this->onActivate();
+                                 if (this->owner)
+                                     this->owner->play(this->item);
                                  return true;
                              });
+
+        this->apply(item);
         this->refreshStyle();
     }
 
     ~Card() override { *this->alive = false; }
+
+    /// 播放进度变了只改文字和进度条，不重建视图：刷新发生在从播放器返回时，
+    /// 那时焦点还压在这张卡上，删了重建会把焦点变成野指针（真机崩过）。
+    void update(const ResumeItem& next) {
+        const bool thumbChanged = next.file.thumb != this->item.file.thumb;
+        this->apply(next);
+        if (thumbChanged) {
+            this->image->clearImage();
+            this->image->setVisibility(brls::Visibility::GONE);
+            if (this->owner) this->loadCover(this->owner->thumbnailHeaders(next));
+        }
+    }
 
     /// 异步拉封面；`headers` 是该网盘要求的鉴权头。
     void loadCover(const std::string& headers) {
@@ -237,6 +251,16 @@ public:
     }
 
 private:
+    /// 把一条记录的内容（名字、底色、进度、剩余时间）刷到已有视图上。
+    void apply(const ResumeItem& next) {
+        this->item = next;
+        if (this->titleLabel->getFullText() != next.file.name)
+            this->titleLabel->setText(next.file.name);
+        this->metaLabel->setText(metaText(next));
+        this->cover->setBackgroundColor(colorForName(next.file.name));
+        this->progressFill->setWidthPercentage(progressRatio(next) * 100);
+    }
+
     void showCover(const std::string& bytes) {
         if (!this->image) return;
         if (!this->image->setImageData(bytes)) return;
@@ -252,13 +276,15 @@ private:
                                         : theme["cloud/surface"]);
     }
 
+    ContinueWatchingRow* owner = nullptr;
     ResumeItem item;
-    std::function<void()> onActivate;
     brls::Box* cover = nullptr;
     brls::Label* glyph = nullptr;
     CoverImageView* image = nullptr;
     brls::Box* progressTrack = nullptr;
     brls::Box* progressFill = nullptr;
+    brls::Label* titleLabel = nullptr;
+    brls::Label* metaLabel = nullptr;
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
 };
 
@@ -289,34 +315,70 @@ ContinueWatchingRow::ContinueWatchingRow() {
 }
 
 void ContinueWatchingRow::refresh() {
-    for (brls::View* view : this->cards) {
-        if (this->strip && view->getParent() == this->strip)
-            this->strip->removeView(view, false);
-        delete view;
-    }
-    this->cards.clear();
-    if (this->scroller) this->scroller->setContentOffsetX(0, false);
-
     const std::vector<ResumeItem> items = gatherResumeItems(kMaxCards);
     if (items.empty()) {
+        this->clearCards();
         this->setActive(false);
         return;
     }
 
     this->setActive(true);
-    for (const ResumeItem& item : items) {
-        auto* card = new Card(item, [this, item] { this->play(item); });
+
+    // 已经存在的卡片原地更新，保持对象地址不变；只有数量对不上时才增删。
+    const size_t shared = std::min(items.size(), this->cards.size());
+    for (size_t i = 0; i < shared; i++)
+        static_cast<Card*>(this->cards[i])->update(items[i]);
+
+    while (this->cards.size() > items.size()) {
+        brls::View* card = this->cards.back();
+        this->cards.pop_back();
+        if (brls::Application::getCurrentFocus() == card && !this->cards.empty())
+            brls::Application::giveFocus(this->cards.back());
+        if (card->getParent() == this->strip)
+            this->strip->removeView(card, false);
+        delete card;
+    }
+    // Box::removeView 不会清 lastFocusedView，留着它下一步焦点遍历就会解引用
+    // 已经释放的卡片。
+    if (this->strip) this->strip->setLastFocusedView(nullptr);
+
+    for (size_t i = this->cards.size(); i < items.size(); i++) {
+        auto* card = new Card(this, items[i]);
         this->strip->addView(card);
         this->cards.push_back(card);
-
-        std::string headers;
-        std::shared_ptr<DriveProvider> drive;
-        if (!item.file.providerId.empty())
-            drive = DriveManager::instance().find(item.file.providerId);
-        if (!drive) drive = DriveManager::instance().current();
-        if (drive) headers = drive->thumbnailHeaders();
-        card->loadCover(headers);
+        card->loadCover(this->thumbnailHeaders(items[i]));
     }
+}
+
+void ContinueWatchingRow::clearCards() {
+    brls::View* current = brls::Application::getCurrentFocus();
+    const bool focusedInside =
+        std::find(this->cards.begin(), this->cards.end(), current) !=
+        this->cards.end();
+    if (focusedInside) {
+        // 卡片要删光、整行也隐藏了，焦点交给最近的可聚焦祖先（通常是顶部分类）。
+        brls::View* fallback = this->getParent();
+        while (fallback && !fallback->isFocusable())
+            fallback = fallback->getParent();
+        if (fallback) brls::Application::giveFocus(fallback);
+    }
+
+    for (brls::View* card : this->cards) {
+        if (card->getParent() == this->strip)
+            this->strip->removeView(card, false);
+        delete card;
+    }
+    this->cards.clear();
+    if (this->strip) this->strip->setLastFocusedView(nullptr);
+}
+
+std::string ContinueWatchingRow::thumbnailHeaders(
+    const ResumeItem& item) const {
+    std::shared_ptr<DriveProvider> drive;
+    if (!item.file.providerId.empty())
+        drive = DriveManager::instance().find(item.file.providerId);
+    if (!drive) drive = DriveManager::instance().current();
+    return drive ? drive->thumbnailHeaders() : std::string();
 }
 
 void ContinueWatchingRow::setActive(bool active) {

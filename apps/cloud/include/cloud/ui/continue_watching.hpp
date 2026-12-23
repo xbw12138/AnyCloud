@@ -45,6 +45,10 @@ private:
     class Card;
 
     void play(const ResumeItem& item);
+    /// 删掉所有卡片；调用方负责先把焦点挪出去。
+    void clearCards();
+    /// 该条目所属网盘给封面图要求的鉴权头。
+    std::string thumbnailHeaders(const ResumeItem& item) const;
 
     brls::Label* title = nullptr;
     brls::HScrollingFrame* scroller = nullptr;
