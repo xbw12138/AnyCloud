@@ -282,6 +282,8 @@ nxkit_add_app(cloud
         source/pages/recent_page.cpp
         source/pages/comic_reader.cpp
         source/ui/cloud_empty_view.cpp
+        source/ui/continue_watching.cpp
+        source/ui/cover_image_view.cpp
         source/ui/boot_splash.cpp
         source/ui/status_bar.cpp
         source/ui/now_playing_overlay.cpp

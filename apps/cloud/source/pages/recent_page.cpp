@@ -11,6 +11,7 @@
 #include "cloud/drive/recent_store.hpp"
 #include "cloud/pages/bookshelf_page.hpp"
 #include "cloud/pages/file_list_page.hpp"
+#include "cloud/ui/continue_watching.hpp"
 #include "cloud/util/analytics.hpp"
 #include "cloud/util/book_library.hpp"
 
@@ -99,6 +100,11 @@ RecentPage::RecentPage() {
 
     this->buildTabs();
 
+    // 视频分类顶部先给一条「继续观看」：这是「最近」页最有用的入口，进去一趟
+    // 再从播放器回来时它会随进度更新。
+    this->continueRow = new ContinueWatchingRow();
+    this->addView(this->continueRow);
+
     this->host = new brls::Box(brls::Axis::COLUMN);
     this->host->setGrow(1);
     this->addView(this->host);
@@ -183,6 +189,12 @@ void RecentPage::select(Section section, bool moveFocus) {
     this->host->addView(page);
     this->currentPage = page;
     this->current = section;
+    if (this->continueRow) {
+        if (section == Section::Videos)
+            this->continueRow->refresh();
+        else
+            this->continueRow->setActive(false);
+    }
     // Keep the per-section PV of the old top-level tabs.
     if (section == Section::Albums)
         reportUsage("page", "albums");
@@ -268,6 +280,13 @@ void RecentPage::refreshSubtabs() {
 void RecentPage::willAppear(bool resetState) {
     brls::Box::willAppear(resetState);
     this->refreshSubtabs();
+    // 从播放器返回时进度变了，重建一次「继续观看」。
+    if (this->continueRow) {
+        if (this->current == Section::Videos)
+            this->continueRow->refresh();
+        else
+            this->continueRow->setActive(false);
+    }
 }
 
 }  // namespace cloud

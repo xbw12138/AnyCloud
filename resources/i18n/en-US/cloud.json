@@ -837,5 +837,10 @@
     "err_port": "Could not listen on the pairing port",
     "err_network": "No local network, check the Wi-Fi settings",
     "err_thread": "Could not start the pairing thread, restart the app"
+  },
+  "continue": {
+    "title": "Continue Watching",
+    "left": "{0} min left",
+    "less_minute": "Less than a minute"
   }
 }

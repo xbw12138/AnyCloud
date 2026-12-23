@@ -837,5 +837,10 @@
     "err_port": "无法监听配对端口，请重试",
     "err_network": "没有连上局域网，请检查 Wi-Fi 设置",
     "err_thread": "无法创建配对线程，请重启应用后重试"
+  },
+  "continue": {
+    "title": "继续观看",
+    "left": "还剩 {0} 分钟",
+    "less_minute": "不到 1 分钟"
   }
 }

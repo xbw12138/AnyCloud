@@ -43,6 +43,7 @@
 #include "cloud/pages/login_page.hpp"
 #include "cloud/pages/player_page.hpp"
 #include "cloud/ui/cloud_empty_view.hpp"
+#include "cloud/ui/cover_image_view.hpp"
 #include "cloud/ui/popup.hpp"
 #include "cloud/util/book_library.hpp"
 #include "cloud/util/media_order.hpp"
@@ -146,102 +147,6 @@ static const float kListRowHeight  = 96;
 // than the old video-only wall.
 static const size_t kHomeMaxItems = 30;
 
-/// Cover image drawn with rounded corners. brls::Image cannot follow the
-/// card's radii, which would let the cover bleed over the tile corners.
-class CoverImageView : public brls::View {
-public:
-    ~CoverImageView() override {
-        // Do not invalidate here: the parent may already be gone.
-        if (this->texture > 0) {
-            if (NVGcontext* vg = brls::Application::getNVGContext())
-                nvgDeleteImage(vg, this->texture);
-        }
-    }
-
-    void setCornerRadii(float top, float bottom) {
-        this->setCornerRadii(top, top, bottom, bottom);
-    }
-
-    void setCornerRadii(float topLeft, float topRight, float bottomRight,
-                        float bottomLeft) {
-        if (this->radiusTL == topLeft && this->radiusTR == topRight &&
-            this->radiusBR == bottomRight && this->radiusBL == bottomLeft)
-            return;
-        this->radiusTL = topLeft;
-        this->radiusTR = topRight;
-        this->radiusBR = bottomRight;
-        this->radiusBL = bottomLeft;
-        this->invalidate();
-    }
-
-    void clearImage() {
-        if (this->texture <= 0) return;
-        if (NVGcontext* vg = brls::Application::getNVGContext())
-            nvgDeleteImage(vg, this->texture);
-        this->texture = 0;
-        this->invalidate();
-    }
-
-    bool setImageData(const std::string& bytes) {
-        if (bytes.empty()) return false;
-        NVGcontext* vg = brls::Application::getNVGContext();
-        if (!vg) return false;
-        this->clearImage();
-        int texture = 0;
-#ifdef CLOUD_HAS_WEBP
-        // Quark hands out WebP covers, which the bundled stb_image rejects.
-        if (bytes.size() > 12 && bytes.compare(0, 4, "RIFF") == 0 &&
-            bytes.compare(8, 4, "WEBP") == 0) {
-            int width = 0;
-            int height = 0;
-            uint8_t* pixels = WebPDecodeRGBA(
-                reinterpret_cast<const uint8_t*>(bytes.data()),
-                bytes.size(), &width, &height);
-            if (pixels) {
-                texture = nvgCreateImageRGBA(vg, width, height, 0, pixels);
-                WebPFree(pixels);
-            }
-        }
-#endif
-        if (texture <= 0)
-            texture = nvgCreateImageMem(vg, 0, (unsigned char*)bytes.data(),
-                                        (int)bytes.size());
-        if (texture <= 0) return false;
-        this->texture = texture;
-        this->invalidate();
-        return true;
-    }
-
-    void draw(NVGcontext* vg, float x, float y, float width, float height,
-              brls::Style style, brls::FrameContext* ctx) override {
-        if (this->texture <= 0 || width <= 0 || height <= 0) return;
-        int imageWidth = 0;
-        int imageHeight = 0;
-        nvgImageSize(vg, this->texture, &imageWidth, &imageHeight);
-        if (imageWidth <= 0 || imageHeight <= 0) return;
-        // Cover fit: scale up and crop the overflow around the center.
-        float scale = std::max(width / (float)imageWidth,
-                               height / (float)imageHeight);
-        float drawWidth = imageWidth * scale;
-        float drawHeight = imageHeight * scale;
-        float ox = x + (width - drawWidth) * 0.5f;
-        float oy = y + (height - drawHeight) * 0.5f;
-
-        nvgBeginPath(vg);
-        nvgRoundedRectVarying(vg, x, y, width, height, this->radiusTL,
-                              this->radiusTR, this->radiusBR, this->radiusBL);
-        nvgFillPaint(vg, nvgImagePattern(vg, ox, oy, drawWidth, drawHeight, 0,
-                                         this->texture, 1.0f));
-        nvgFill(vg);
-    }
-
-private:
-    int texture = 0;
-    float radiusTL = 0;
-    float radiusTR = 0;
-    float radiusBR = 0;
-    float radiusBL = 0;
-};
 
 /// Encoded bytes of a local cover file, kept in memory so scrolling the album
 /// wall does not re-read the SD card on every cell rebind.
