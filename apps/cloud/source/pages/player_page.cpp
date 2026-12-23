@@ -14,6 +14,7 @@
 #include <cstring>
 #include <fstream>
 #include <random>
+#include <thread>
 
 #include <borealis/core/thread.hpp>
 #include <stb_image.h>
@@ -1131,6 +1132,11 @@ std::string heapText() {
            " total=" + std::to_string(total);
 }
 
+/// 本机 ffmpeg 的 nvtegra 直出在建解码设备时就失败（mpv.log: "Could not
+/// create device"），所以一次降级之后本次运行里直接走拷贝：每个文件都先试一次
+/// 直出，就等于每次开播都重启一次解码器，而 4K 上的这次重启正是崩溃高发点。
+bool gDirectRejected = false;
+
 }  // namespace
 
 void SeekBarView::draw(NVGcontext* vg, float x, float y, float width,
@@ -1688,6 +1694,11 @@ PlayerPage::~PlayerPage() {
         // Music keeps playing after the page is closed, so browsing the library
         // does not cut the track. Anything that starts a new stream replaces it.
         mpv.stop();
+        // 4K 的拷贝解码还在写帧时就把渲染目标清掉，解码线程会在
+        // ff_nvtegra_wait_decode / av_nvtegra_dfs_update 里踩空崩溃（真机复现
+        // 过）。给核心线程一点时间真正停下来；超时就照旧继续，不卡住退出。
+        for (int i = 0; i < 20 && !mpv.isStopped(); i++)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
         mpv.reset();
     }
 #endif
@@ -1717,6 +1728,11 @@ void PlayerPage::play() {
         nxkit::Config::instance().getBool("player.hwdec", true);
     nxkit::MPVCore::PLAYER_HWDEC_METHOD =
         nxkit::Config::instance().getString("player.hwdec_method", "auto");
+    // 直出在本机建不出解码设备，已经验证过一次就不再重试，免得每次开播都
+    // 失败一次再重启（4K 片源上这次重启最容易把解码线程带崩）。
+    if (gDirectRejected && (nxkit::MPVCore::PLAYER_HWDEC_METHOD == "nvtegra" ||
+                            nxkit::MPVCore::PLAYER_HWDEC_METHOD == "auto"))
+        nxkit::MPVCore::PLAYER_HWDEC_METHOD = "nvtegra-copy";
     ErrorLog::instance().write("player: heap " + heapText());
 #ifdef NXKIT_WITH_MPV
     if (this->isAudio) {
@@ -2622,6 +2638,7 @@ void PlayerPage::retryWithCopyBack() {
     ErrorLog::instance().write("player: nvtegra unavailable, retry copy-back");
     TraceLog::instance().add("player: retry copy-back decode");
     ErrorLog::instance().write("player: heap " + heapText());
+    gDirectRejected = true;
     nxkit::MPVCore::PLAYER_HWDEC_METHOD = "nvtegra-copy";
     auto& mpv = nxkit::MPVCore::instance();
     // The frame pool for a 4K copy-back decoder is far larger than the file
