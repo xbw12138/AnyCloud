@@ -205,15 +205,18 @@ int64_t jsonInt(const json& value) {
     return 0;
 }
 
-/// lastOpTime 可能是毫秒时间戳，也可能是 "2006-01-02 15:04:05" 字符串。
-int64_t parseOpTime(const json& value, const json& text) {
-    int64_t stamp = jsonInt(value);
-    if (stamp > 0) return stamp > 100000000000LL ? stamp : stamp * 1000;
-    const std::string raw = jsonString(text);
+/// "2024-01-02 15:04:05" / "2024-01-02T15:04:05" / 带毫秒、带时区都认，
+/// 只到日期（"2024-01-02"）时按当天零点算。返回毫秒，认不出来返回 0。
+int64_t parseTimeText(const std::string& raw) {
+    if (raw.empty()) return 0;
     int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
-    if (std::sscanf(raw.c_str(), "%d-%d-%d %d:%d:%d", &year, &month, &day,
-                    &hour, &minute, &second) != 6)
+    // %*c 吃掉日期和时间之间的空格或 'T'。
+    const int count =
+        std::sscanf(raw.c_str(), "%d-%d-%d%*c%d:%d:%d", &year, &month, &day,
+                    &hour, &minute, &second);
+    if (count < 3 && std::sscanf(raw.c_str(), "%d-%d-%d", &year, &month, &day) != 3)
         return 0;
+    if (year < 1970 || month < 1 || month > 12 || day < 1 || day > 31) return 0;
     std::tm parts{};
     parts.tm_year = year - 1900;
     parts.tm_mon = month - 1;
@@ -223,6 +226,16 @@ int64_t parseOpTime(const json& value, const json& text) {
     parts.tm_sec = second;
     parts.tm_isdst = -1;
     return (int64_t)std::mktime(&parts) * 1000;
+}
+
+/// lastOpTime 天翼老接口回字符串时间（"2024-01-02 15:04:05"），新版接口回
+/// 毫秒时间戳，两种都要认；`text` 是备用的另一个字段（updateDate 之类）。
+int64_t parseOpTime(const json& value, const json& text) {
+    const int64_t stamp = jsonInt(value);
+    if (stamp > 0) return stamp > 100000000000LL ? stamp : stamp * 1000;
+    const int64_t fromValue = parseTimeText(jsonString(value));
+    if (fromValue > 0) return fromValue;
+    return parseTimeText(jsonString(text));
 }
 
 std::string bodyMessage(const std::string& body) {
