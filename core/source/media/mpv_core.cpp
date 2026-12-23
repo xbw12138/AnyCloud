@@ -201,7 +201,10 @@ void MPVCore::init() {
     // while a failing stream was being reloaded.
     mpv_set_option_string(mpv, "load-stats-overlay", "no");
     mpv_set_option_string(mpv, "load-osd-console", "no");
-    mpv_set_option_string(mpv, "video-timing-offset", "0");  // 60fps
+    // 视频帧相对音频的提前量。取 0 时每帧都被要求"刚好卡在垂直同步"，
+    // 主循环只要抖动一两毫秒，配合 framedrop=vo 就会被当成迟到帧丢掉，60fps
+    // 片源看着一阵阵顿。给 40ms 余量（默认 50ms）既保住流畅又不会明显增加延迟。
+    mpv_set_option_string(mpv, "video-timing-offset", "0.040");
     mpv_set_option_string(mpv, "keep-open", "yes");
     mpv_set_option_string(mpv, "hr-seek", "yes");
     mpv_set_option_string(mpv, "reset-on-next-file", "speed,pause");
