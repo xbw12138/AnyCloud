@@ -22,6 +22,12 @@
 
 #ifdef __SWITCH__
 #include <switch.h>
+
+// Set once while libnx loads the NRO; their difference is the heap ceiling.
+// Keep these at global scope: GCC 15 mangles extern "C" variables declared
+// inside an anonymous namespace, which breaks the link against libnx.
+extern "C" char* fake_heap_start;
+extern "C" char* fake_heap_end;
 #endif
 
 #include "cloud/util/trace_log.hpp"
@@ -206,9 +212,19 @@ std::string environmentInfo() {
     if (hosversionIsAtmosphere()) info << " (Atmosphere)";
     info << "\n";
 
-    struct mallinfo heap = mallinfo();
-    info << "heap: used=" << (heap.uordblks / 1024) << "KB arena="
-         << (heap.arena / 1024) << "KB\n";
+    // 不用 mallinfo()：newlib 的实现不加锁地遍历 malloc 空闲链表，播放时解码
+    // 线程正在改它，真机上会踩空指针崩溃。这里只读堆顶，不做遍历。
+    const char* heapBegin = fake_heap_start;
+    const char* heapEnd = fake_heap_end;
+    const char* heapBrk = (const char*)sbrk(0);
+    if (heapBegin && heapEnd && heapEnd > heapBegin) {
+        const unsigned long long committed =
+            heapBrk && heapBrk > heapBegin
+                ? (unsigned long long)(heapBrk - heapBegin)
+                : 0;
+        info << "heap: committed=" << (committed / 1024) << "KB total="
+             << (unsigned long long)(heapEnd - heapBegin) / 1024 << "KB\n";
+    }
 
     u64 total = 0, used = 0;
     if (R_SUCCEEDED(svcGetInfo(&total, InfoType_TotalMemorySize,

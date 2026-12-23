@@ -82,21 +82,21 @@ void logDebug(const std::string& line) {
 }
 
 /// Temporary on-device diagnostics for the 4K playback crash.
+/// 不用 mallinfo()：它不加锁地遍历 malloc 空闲链表，播放时解码线程正在改，
+/// 真机上会踩空指针崩溃（栈落在 __malloc_update_mallinfo）。sbrk(0) 只读堆顶。
 void logHeap(const char* tag) {
 #ifdef __SWITCH__
-    const struct mallinfo info = mallinfo();
     const char* begin = fake_heap_start;
     const char* end = fake_heap_end;
+    const char* brk = (const char*)sbrk(0);
+    const unsigned long long committed =
+        begin && brk && brk > begin ? (unsigned long long)(brk - begin) : 0;
     const unsigned long long total =
         begin && end && end > begin ? (unsigned long long)(end - begin) : 0;
     char line[200];
     snprintf(line, sizeof(line),
-             "bridge: heap %s used=%lluMB arena=%lluMB free=%lluMB "
-             "total=%lluMB",
-             tag, (unsigned long long)(info.uordblks / (1024ULL * 1024ULL)),
-             (unsigned long long)(info.arena / (1024ULL * 1024ULL)),
-             (unsigned long long)(info.fordblks / (1024ULL * 1024ULL)),
-             total / (1024ULL * 1024ULL));
+             "bridge: heap %s committed=%lluMB total=%lluMB", tag,
+             committed / (1024ULL * 1024ULL), total / (1024ULL * 1024ULL));
     logDebug(line);
 #else
     (void)tag;

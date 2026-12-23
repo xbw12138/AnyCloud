@@ -20,6 +20,13 @@
 
 #ifdef __SWITCH__
 #include <switch.h>
+#include <unistd.h>
+
+// Set once while libnx loads the NRO; their difference is the heap ceiling.
+// Keep these at global scope: GCC 15 mangles extern "C" variables declared
+// inside an anonymous namespace, which breaks the link against libnx.
+extern "C" char* fake_heap_start;
+extern "C" char* fake_heap_end;
 #endif
 
 #include "cloud/drive/listening_store.hpp"
@@ -1107,11 +1114,21 @@ std::mt19937& audioRng() {
 
 /// Heap state for the error log: a hardware decoder that keeps failing after
 /// several files is usually the process running out of memory rather than an
-/// unsupported codec, and the arena only ever grows.
+/// unsupported codec, and the heap only ever grows.
+///
+/// 不能用 mallinfo()：newlib 的实现不加锁地遍历 malloc 空闲链表，播放时解码
+/// 线程正在同时 malloc/free，遍历到一半会踩空指针（真机 Data Abort，栈在
+/// __malloc_update_mallinfo）。sbrk(0) 只读堆顶，不做任何遍历。
 std::string heapText() {
-    const struct mallinfo heap = mallinfo();
-    return "arena=" + std::to_string((long long)heap.arena) +
-           " free=" + std::to_string((long long)heap.fordblks);
+    const char* begin = fake_heap_start;
+    const char* end = fake_heap_end;
+    const char* brk = (const char*)sbrk(0);
+    const long long committed =
+        (begin && brk && brk > begin) ? (long long)(brk - begin) : 0;
+    const long long total =
+        (begin && end && end > begin) ? (long long)(end - begin) : 0;
+    return "committed=" + std::to_string(committed) +
+           " total=" + std::to_string(total);
 }
 
 }  // namespace
@@ -1693,6 +1710,13 @@ void PlayerPage::play() {
     TraceLog::instance().add(std::string("player: play ") +
                              (this->isAudio ? "audio" : "video"));
     this->triedCopyBack = false;
+    // 一次 4K 片的直出失败会把全局解码方式改成「拷贝」（retryWithCopyBack），
+    // 那之后本次运行里所有片源都会用拷贝，设置页选的却还是「直出」。每个新
+    // 文件都从配置重新读一遍，保证用户的选择只对真正需要降级的那个文件生效。
+    nxkit::MPVCore::HARDWARE_DEC =
+        nxkit::Config::instance().getBool("player.hwdec", true);
+    nxkit::MPVCore::PLAYER_HWDEC_METHOD =
+        nxkit::Config::instance().getString("player.hwdec_method", "auto");
     ErrorLog::instance().write("player: heap " + heapText());
 #ifdef NXKIT_WITH_MPV
     if (this->isAudio) {
@@ -2597,10 +2621,7 @@ void PlayerPage::retryWithCopyBack() {
     // decoder plus one frame copy, which beats CPU decoding by a wide margin.
     ErrorLog::instance().write("player: nvtegra unavailable, retry copy-back");
     TraceLog::instance().add("player: retry copy-back decode");
-    const struct mallinfo heap = mallinfo();
-    ErrorLog::instance().write(
-        "player: heap arena=" + std::to_string((long long)heap.arena) +
-        " free=" + std::to_string((long long)heap.fordblks));
+    ErrorLog::instance().write("player: heap " + heapText());
     nxkit::MPVCore::PLAYER_HWDEC_METHOD = "nvtegra-copy";
     auto& mpv = nxkit::MPVCore::instance();
     // The frame pool for a 4K copy-back decoder is far larger than the file

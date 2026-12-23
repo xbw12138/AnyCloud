@@ -18,6 +18,7 @@
 #ifdef __SWITCH__
 #include <malloc.h>
 #include <switch.h>
+#include <unistd.h>
 #endif
 
 #include "nxkit/config.hpp"
@@ -255,19 +256,28 @@ private:
         return count > 0 ? sum / count : -1.0;
     }
 
-    /// Application heap: what malloc handed out vs the heap libnx actually
-    /// reserved for the process. mallinfo's arena only grows as pages are
-    /// requested, so it looks "full" long before the real ceiling is reached.
+    /// Application heap: how far the heap has been committed vs the ceiling
+    /// libnx reserved for the process.
+    ///
+    /// 这里不能用 mallinfo()：newlib 实现会遍历 malloc 的空闲链表，而它没有
+    /// 加锁；播放时 mpv 的解码线程正在同时 malloc/free，链表被改到一半时遍历
+    /// 就会踩到空指针（真机 Data Abort，栈落在 __malloc_update_mallinfo）。
+    /// sbrk(0) 只返回当前堆顶，一次减法，不碰任何共享结构。
     void readMemory(long& usedMb, long& totalMb) {
-        const struct mallinfo info = mallinfo();
-        usedMb = (long)(info.uordblks / (1024ULL * 1024ULL));
         const char* begin = fake_heap_start;
         const char* end = fake_heap_end;
-        if (begin && end && end > begin)
-            totalMb = (long)((unsigned long long)(end - begin) /
-                             (1024ULL * 1024ULL));
-        else
-            totalMb = (long)(info.arena / (1024ULL * 1024ULL));
+        if (!begin || !end || end <= begin) {
+            usedMb = -1;
+            totalMb = -1;
+            return;
+        }
+        totalMb = (long)((unsigned long long)(end - begin) /
+                         (1024ULL * 1024ULL));
+        const char* brk = (const char*)sbrk(0);
+        usedMb = (brk && brk > begin)
+                     ? (long)((unsigned long long)(brk - begin) /
+                              (1024ULL * 1024ULL))
+                     : 0;
     }
 #endif
 
