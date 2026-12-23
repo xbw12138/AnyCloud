@@ -138,18 +138,21 @@ public:
         this->cover->setAlignItems(brls::AlignItems::CENTER);
         this->addView(this->cover);
 
+        // 封面和占位底色都由 CoverImageView 自己按圆角绘制：brls::Box 的
+        // clipsToBounds 只做矩形裁剪，底色若交给 Box 画，圆角处会露出一圈方角。
+        this->image = new CoverImageView();
+        this->image->setWidthPercentage(100);
+        this->image->setHeight(kCoverHeight);
+        this->image->setCornerRadii(16, 0);
+        this->image->setFillColor(colorForName(item.file.name));
+        this->cover->addView(this->image);
+
+        // 没有封面时显示的播放图标；拉到封面后藏起来。
         this->glyph = new brls::Label();
         this->glyph->setText("▶");
         this->glyph->setFontSize(28);
         this->glyph->setTextColor(nvgRGBA(255, 255, 255, 120));
         this->cover->addView(this->glyph);
-
-        this->image = new CoverImageView();
-        this->image->setWidthPercentage(100);
-        this->image->setHeight(kCoverHeight);
-        this->image->setCornerRadii(16, 16, 0, 0);
-        this->image->setVisibility(brls::Visibility::GONE);
-        this->cover->addView(this->image);
 
         // 进度条压在封面底边，一眼能看出看到哪儿了。
         this->progressTrack = new brls::Box();
@@ -204,7 +207,7 @@ public:
         this->apply(next);
         if (thumbChanged) {
             this->image->clearImage();
-            this->image->setVisibility(brls::Visibility::GONE);
+            if (this->glyph) this->glyph->setVisibility(brls::Visibility::VISIBLE);
             if (this->owner) this->loadCover(this->owner->thumbnailHeaders(next));
         }
     }
@@ -257,14 +260,15 @@ private:
         if (this->titleLabel->getFullText() != next.file.name)
             this->titleLabel->setText(next.file.name);
         this->metaLabel->setText(metaText(next));
-        this->cover->setBackgroundColor(colorForName(next.file.name));
+        this->image->setFillColor(colorForName(next.file.name));
         this->progressFill->setWidthPercentage(progressRatio(next) * 100);
     }
 
     void showCover(const std::string& bytes) {
         if (!this->image) return;
         if (!this->image->setImageData(bytes)) return;
-        this->image->setVisibility(brls::Visibility::VISIBLE);
+        // 有封面了就把占位图标收起来，免得多余的 ▶ 压在画面上。
+        if (this->glyph) this->glyph->setVisibility(brls::Visibility::GONE);
     }
 
     void refreshStyle() {

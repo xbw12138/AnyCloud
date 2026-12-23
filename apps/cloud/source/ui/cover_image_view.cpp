@@ -44,6 +44,14 @@ void CoverImageView::clearImage() {
     this->invalidate();
 }
 
+void CoverImageView::setFillColor(NVGcolor color) {
+    if (this->fillColor.r == color.r && this->fillColor.g == color.g &&
+        this->fillColor.b == color.b && this->fillColor.a == color.a)
+        return;
+    this->fillColor = color;
+    this->invalidate();
+}
+
 bool CoverImageView::setImageData(const std::string& bytes) {
     if (bytes.empty()) return false;
     NVGcontext* vg = brls::Application::getNVGContext();
@@ -77,7 +85,16 @@ bool CoverImageView::setImageData(const std::string& bytes) {
 void CoverImageView::draw(NVGcontext* vg, float x, float y, float width,
                           float height, brls::Style style,
                           brls::FrameContext* ctx) {
-    if (this->texture <= 0 || width <= 0 || height <= 0) return;
+    if (width <= 0 || height <= 0) return;
+    // 先铺底色：没有封面时它就是占位块，有封面时被图片完全盖住。
+    if (this->fillColor.a > 0.0f) {
+        nvgBeginPath(vg);
+        nvgRoundedRectVarying(vg, x, y, width, height, this->radiusTL,
+                              this->radiusTR, this->radiusBR, this->radiusBL);
+        nvgFillColor(vg, this->fillColor);
+        nvgFill(vg);
+    }
+    if (this->texture <= 0) return;
     int imageWidth = 0;
     int imageHeight = 0;
     nvgImageSize(vg, this->texture, &imageWidth, &imageHeight);

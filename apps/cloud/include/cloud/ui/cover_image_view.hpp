@@ -23,6 +23,10 @@ public:
 
     void clearImage();
 
+    /// 图片下面的底色（同样按圆角裁切）。没有封面时它就是占位色块；
+    /// 有图时被图片盖住，只在图片透明处露出。
+    void setFillColor(NVGcolor color);
+
     /// 解码 `bytes` 并换掉当前纹理；失败返回 false（保留原图）。
     bool setImageData(const std::string& bytes);
 
@@ -31,6 +35,7 @@ public:
 
 private:
     int texture = 0;
+    NVGcolor fillColor = nvgRGBA(0, 0, 0, 0);
     float radiusTL = 0;
     float radiusTR = 0;
     float radiusBR = 0;
