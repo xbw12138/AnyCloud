@@ -316,6 +316,8 @@ private:
     /// 已经为坏帧重启过一次解码器：NVDEC 遇到无法解析的帧会重建解码器，
     /// 重建后的几帧仍带着旧硬件通道回来。整台重启一次就能压住。
     bool triedDecoderRestart = false;
+    /// 已经为坏帧重启过解码器的次数，用于日志定位崩溃发生在第几次重载之后。
+    int decoderRestarts = 0;
     /// The queue ran out and mpv has nothing left to play: closing the page
     /// must not leave a "now playing" overlay behind.
     bool playbackEnded = false;

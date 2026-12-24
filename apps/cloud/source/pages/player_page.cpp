@@ -1905,6 +1905,7 @@ bool PlayerPage::playAt(size_t index) {
     this->triedSoftwareDec = false;
     this->triedLocalCache = false;
     this->triedDecoderRestart = false;
+    this->decoderRestarts = 0;
     this->statusOverride = false;
     // A new track starts: the page is live again.
     this->playbackEnded = false;
@@ -2701,6 +2702,17 @@ void PlayerPage::onMpvEvent(int event) {
                 "player: loaded resume=" +
                 std::to_string((long long)this->resumePosition) + "s speed=" +
                 speedText(this->playbackSpeed));
+            // 每次加载都记一条：解码器在这台机器上建不出直出设备，
+            // 会先落到软件解码再转 copy-back，这条路径是崩溃的高发区。
+            {
+                auto& mpvNow = nxkit::MPVCore::instance();
+                const std::string nowHwdec = mpvNow.getString("hwdec-current");
+                ErrorLog::instance().write(
+                    "player: mpv loaded hwdec=" +
+                    (nowHwdec.empty() ? std::string("none") : nowHwdec) +
+                    " restarts=" + std::to_string(this->decoderRestarts) +
+                    " pos=" + std::to_string((long long)mpvNow.getDouble("time-pos")));
+            }
             // The demuxer knows the container's audio / subtitle tracks now.
             this->scanTracks();
             // reset() clears mpv properties between files: restore the speed
@@ -2734,12 +2746,19 @@ void PlayerPage::onMpvEvent(int event) {
             // 上一代的硬件状态回来。逐条补判空、按代序号校验都挡不住 —— 崩溃点
             // 每次都换一个，最后一版甚至崩在 _malloc_r 里（堆被上一代的写入踩过）。
             // 所以照其它播放器的做法整台重启：把解码器连状态一起换掉。
-            if (!this->triedDecoderRestart && this->lastUrl.size() > 8) {
+            if (this->decoderRestarts < 2 && this->lastUrl.size() > 8) {
+                this->decoderRestarts++;
                 this->triedDecoderRestart = true;
                 const std::string restartUrl = this->lastUrl;
                 const std::string restartHeaders = this->lastHeaders;
-                logDebug("player: restarting decoder for a bad frame");
-                TraceLog::instance().add("player: decoder restart");
+                logDebug("player: restarting decoder for a bad frame #" +
+                         std::to_string(this->decoderRestarts));
+                TraceLog::instance().add(
+                    "player: decoder restart #" +
+                    std::to_string(this->decoderRestarts));
+                ErrorLog::instance().write(
+                    "player: decoder restart #" +
+                    std::to_string(this->decoderRestarts));
                 this->carryResumeForReload();
                 auto& mpvRestart = nxkit::MPVCore::instance();
                 mpvRestart.stop();
