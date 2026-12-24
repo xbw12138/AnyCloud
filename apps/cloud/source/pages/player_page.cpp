@@ -1120,6 +1120,9 @@ std::mt19937& audioRng() {
 /// 不能用 mallinfo()：newlib 的实现不加锁地遍历 malloc 空闲链表，播放时解码
 /// 线程正在同时 malloc/free，遍历到一半会踩空指针（真机 Data Abort，栈在
 /// __malloc_update_mallinfo）。sbrk(0) 只读堆顶，不做任何遍历。
+///
+/// 例外：诊断日志里的 mallinfo() 只在 UI 线程的每 5 秒一次的采样点调用，
+/// 那里已经有其它每帧都在跑的工作，多一次遍历不会改变崩溃时机。
 std::string heapText() {
     const char* begin = fake_heap_start;
     const char* end = fake_heap_end;
@@ -2670,9 +2673,9 @@ void PlayerPage::retryWithCopyBack() {
     // copy-back 的帧池比直出大得多，堆压力也更高：把 4K 的缓冲深度收回来，
     // 让解码器和 demuxer 不要同时占着大块内存。
     mpv.command_async("set", "demuxer-readahead-secs", "30");
-    // 坏帧触发的解码器重建会让已提交的旧帧继续跑，重建路径上的错误隐藏最吃
-    // 内存。关掉它，坏帧直接丢：代价是那一帧可能花屏，换来堆的压力稳定。
-    mpv.command_async("set", "error-resilience", "default");
+    // 解码线程数从 4 降到 2：4K copy-back 的每一路都要一份帧缓冲，线程越多
+    // 同时占着的 nvtegra 表面越多，重建解码器时踩到的旧状态也越多。
+    mpv.command_async("set", "vd-lavc-threads", "2");
     this->carryResumeForReload();
     mpv.stop();
     mpv.command_async("set", "hwdec", "nvtegra-copy");
@@ -2714,12 +2717,14 @@ void PlayerPage::onMpvEvent(int event) {
                 auto& mpvNow = nxkit::MPVCore::instance();
                 const std::string nowHwdec = mpvNow.getString("hwdec-current");
                 const int64_t nowDuration = mpvNow.getInt("duration");
+                const struct mallinfo nowHeap = mallinfo();
                 ErrorLog::instance().write(
                     "player: mpv loaded hwdec=" +
                     (nowHwdec.empty() ? std::string("none") : nowHwdec) +
                     " restarts=" + std::to_string(this->decoderRestarts) +
                     " pos=" + std::to_string((long long)mpvNow.getDouble("time-pos")) +
-                    " dur=" + std::to_string(nowDuration));
+                    " dur=" + std::to_string(nowDuration) +
+                    " free=" + std::to_string((long long)nowHeap.fordblks));
             }
             // The demuxer knows the container's audio / subtitle tracks now.
             this->scanTracks();
@@ -3124,17 +3129,6 @@ void PlayerPage::publishPerfStats() {
         cloud::clearPlayerPerfStats();
         return;
     }
-    // 4K HEVC 在这台机器上建不出直出设备，只能走 copy-back：每帧把 GPU 内存
-    // 拷回系统内存，堆的压力比 PC 上大一个量级，日志里崩溃点每次都在换
-    // （nvtegra 的四个函数 / _malloc_r），说明是状态被整体写坏而不是某处判空漏了。
-    // 所以这一版直接给 4K 软件解码：不建硬件帧池，堆的压力回到与其它片源同级，
-    // 代价是帧率下降。片源够小时（非 4K）仍然优先硬件。
-    if (stats.hwdec == "nvtegra-copy" && stats.width >= 3840 &&
-        !this->triedSoftwareDec) {
-        this->retryWithSoftwareDec();
-        cloud::clearPlayerPerfStats();
-        return;
-    }
     stats.droppedFrames = mpv.getInt("frame-drop-count");
     stats.cacheSeconds = mpv.getDouble("demuxer-cache-duration");
     cloud::setPlayerPerfStats(stats);
@@ -3145,13 +3139,16 @@ void PlayerPage::publishPerfStats() {
     const auto now = std::chrono::steady_clock::now();
     if (now - this->lastPerfTrace >= std::chrono::seconds(5)) {
         this->lastPerfTrace = now;
-        char line[160];
+        const struct mallinfo heap = mallinfo();
+        char line[200];
         snprintf(line, sizeof(line),
-                 "perf: cache=%.1fs spd=%lldKB/s drop=%lld paused=%d %dx%d",
+                 "perf: cache=%.1fs spd=%lldKB/s drop=%lld paused=%d %dx%d "
+                 "free=%lldMB",
                  mpv.getDouble("demuxer-cache-duration"),
                  (long long)(mpv.getInt("cache-speed") / 1024),
                  (long long)mpv.getInt("frame-drop-count"),
-                 (int)mpv.getInt("paused-for-cache"), stats.width, stats.height);
+                 (int)mpv.getInt("paused-for-cache"), stats.width, stats.height,
+                 (long long)(heap.fordblks / (1024 * 1024)));
         TraceLog::instance().add(line);
     }
 #endif
