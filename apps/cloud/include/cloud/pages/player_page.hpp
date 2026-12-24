@@ -201,6 +201,8 @@ private:
     /// Retries the current url with the copy-back hwdec after mpv fell back to
     /// software decoding of the direct Tegra decoder.
     void retryWithCopyBack();
+    /// 重新 setUrl 之前把续播位置带上，避免重载后从头播放。
+    void carryResumeForReload();
     bool savePosition();
     /// B on the audio page: the track is still playing, so ask whether it
     /// should keep going in the background or stop before the page closes.
@@ -305,6 +307,9 @@ private:
     bool triedLocalCache = false;
     // Seconds to jump to once the stream is loaded (0 = play from start).
     double resumePosition = 0;
+    /// 本次续播的目标位置。切换解码方式会重新 setUrl（例如直出失败转 copy-back），
+    /// 重载时必须带着它跳回去，否则左上角提示了续播时间却从头开始。
+    double resumeTarget = 0;
     /// Audio reopened from the background: the stream is still running and
     /// must be taken over instead of reloaded.
     bool resumeInPlace = false;

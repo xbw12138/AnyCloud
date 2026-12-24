@@ -1315,6 +1315,7 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
 #endif
     // Continue where the previous session stopped.
     this->resumePosition = PlaybackStore::instance().position(this->file.id);
+    this->resumeTarget = this->resumePosition;
     this->loadPlaybackSettings();
 
     if (this->isAudio) {
@@ -1893,6 +1894,7 @@ bool PlayerPage::playAt(size_t index) {
     // Start the entry from scratch: drop everything tied to the previous one
     // so its quality list or resume position cannot leak into it.
     this->resumePosition = PlaybackStore::instance().position(this->file.id);
+    this->resumeTarget = this->resumePosition;
     this->streams.clear();
     this->streamIndex = -1;
     this->streamDuration = 0;
@@ -2611,6 +2613,23 @@ void PlayerPage::cacheAndPlay() {
 
 /// Some Quark files use codecs the console's hwdec path rejects; retrying the
 /// same url with software decoding usually still plays them.
+/// 直出失败转 copy-back、或降级软解时都会重新 setUrl：把当前位置一并带过去，
+/// 否则会出现「左上角提示了继续播放，实际从头开始」。
+void PlayerPage::carryResumeForReload() {
+#ifdef NXKIT_WITH_MPV
+    if (this->resumePosition > 0) return;
+    auto& mpv = nxkit::MPVCore::instance();
+    double pos = mpv.getDouble("time-pos");
+    if (pos <= 0) pos = mpv.getPlaybackTime();
+    if (pos <= 0) pos = this->resumeTarget;
+    if (pos > 0) {
+        this->resumePosition = pos;
+        logDebug("player: carry resume " +
+                 std::to_string((long long)pos) + "s");
+    }
+#endif
+}
+
 void PlayerPage::retryWithSoftwareDec() {
 #ifdef NXKIT_WITH_MPV
     if (this->triedSoftwareDec || !this->loadedOnce || this->lastUrl.empty())
@@ -2622,6 +2641,7 @@ void PlayerPage::retryWithSoftwareDec() {
     // the ring on the card while the app is still alive.
     TraceLog::instance().flush("degrade");
     auto& mpv = nxkit::MPVCore::instance();
+    this->carryResumeForReload();
     mpv.stop();
     mpv.command_async("set", "hwdec", "no");
     mpv.setUrl(this->lastUrl);
@@ -2645,6 +2665,7 @@ void PlayerPage::retryWithCopyBack() {
     // cache, so hand the cache's memory over before reopening the stream.
     mpv.command_async("set", "demuxer-max-bytes", "8MiB");
     mpv.command_async("set", "demuxer-max-back-bytes", "2MiB");
+    this->carryResumeForReload();
     mpv.stop();
     mpv.command_async("set", "hwdec", "nvtegra-copy");
     mpv.setUrl(this->lastUrl);
