@@ -2707,11 +2707,13 @@ void PlayerPage::onMpvEvent(int event) {
             {
                 auto& mpvNow = nxkit::MPVCore::instance();
                 const std::string nowHwdec = mpvNow.getString("hwdec-current");
+                const int64_t nowDuration = mpvNow.getInt("duration");
                 ErrorLog::instance().write(
                     "player: mpv loaded hwdec=" +
                     (nowHwdec.empty() ? std::string("none") : nowHwdec) +
                     " restarts=" + std::to_string(this->decoderRestarts) +
-                    " pos=" + std::to_string((long long)mpvNow.getDouble("time-pos")));
+                    " pos=" + std::to_string((long long)mpvNow.getDouble("time-pos")) +
+                    " dur=" + std::to_string(nowDuration));
             }
             // The demuxer knows the container's audio / subtitle tracks now.
             this->scanTracks();
@@ -2742,11 +2744,11 @@ void PlayerPage::onMpvEvent(int event) {
             break;
         }
         case MpvEventEnum::MPV_FILE_ERROR:
-            // 4K HEVC 的坏帧会让 ffmpeg 重建解码器，而重建之后的几帧仍可能带着
-            // 上一代的硬件状态回来。逐条补判空、按代序号校验都挡不住 —— 崩溃点
-            // 每次都换一个，最后一版甚至崩在 _malloc_r 里（堆被上一代的写入踩过）。
-            // 所以照其它播放器的做法整台重启：把解码器连状态一起换掉。
-            if (this->decoderRestarts < 2 && this->lastUrl.size() > 8) {
+            // 崩溃点每次都在换（nvtegra 的四个函数 / _malloc_r），说明坏帧不是
+            // 唯一入口：4K copy-back 每帧把 GPU 内存拷回系统内存，堆的压力比 PC
+            // 上大一个量级，坏帧触发的解码器重建又会让已提交的旧帧继续跑。
+            // 所以按 NVDEC / VPL 的做法整台重启：把解码器连状态一起换掉。
+            if (this->decoderRestarts < 4 && this->lastUrl.size() > 8) {
                 this->decoderRestarts++;
                 this->triedDecoderRestart = true;
                 const std::string restartUrl = this->lastUrl;
