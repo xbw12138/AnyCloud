@@ -2687,11 +2687,19 @@ void PlayerPage::onMpvEvent(int event) {
         case MpvEventEnum::MPV_LOADED: {
             this->setStatus("");
             this->loadedOnce = true;
+            auto& mpv = nxkit::MPVCore::instance();
+            // 同一次播放里切换解码方式会重新 setUrl，加载事件因此不止一次。
+            // 只要播放位置还没有回到续播点，就再跳一次，避免后面的重载把
+            // 第一次的跳转冲掉（表现为提示了续播却从头播）。
+            if (this->resumePosition <= 0 && this->resumeTarget > 0) {
+                double now = mpv.getDouble("time-pos");
+                if (now < this->resumeTarget - 20.0)
+                    this->resumePosition = this->resumeTarget;
+            }
             ErrorLog::instance().write(
                 "player: loaded resume=" +
                 std::to_string((long long)this->resumePosition) + "s speed=" +
                 speedText(this->playbackSpeed));
-            auto& mpv = nxkit::MPVCore::instance();
             // The demuxer knows the container's audio / subtitle tracks now.
             this->scanTracks();
             // reset() clears mpv properties between files: restore the speed
