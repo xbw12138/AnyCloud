@@ -2750,10 +2750,9 @@ void PlayerPage::onMpvEvent(int event) {
             break;
         }
         case MpvEventEnum::MPV_FILE_ERROR:
-            // 崩溃点每次都在换（nvtegra 的四个函数 / _malloc_r），说明坏帧不是
-            // 唯一入口：4K copy-back 每帧把 GPU 内存拷回系统内存，堆的压力比 PC
-            // 上大一个量级，坏帧触发的解码器重建又会让已提交的旧帧继续跑。
-            // 所以按 NVDEC / VPL 的做法整台重启：把解码器连状态一起换掉。
+            // 坏帧只让这一帧失效，但 ffmpeg 内部的重建会让已提交的旧帧继续跑，
+            // 堆的压力因此失控。照 NVDEC / VPL 的做法整台重启：把解码器连状态
+            // 一起换掉。上限 4 次 —— 这部片在 112 秒和 119 秒各有一次坏帧。
             if (this->decoderRestarts < 4 && this->lastUrl.size() > 8) {
                 this->decoderRestarts++;
                 this->triedDecoderRestart = true;
@@ -3122,6 +3121,17 @@ void PlayerPage::publishPerfStats() {
         nxkit::MPVCore::HARDWARE_DEC &&
         nxkit::MPVCore::PLAYER_HWDEC_METHOD != "no") {
         this->retryWithCopyBack();
+        cloud::clearPlayerPerfStats();
+        return;
+    }
+    // 4K HEVC 在这台机器上建不出直出设备，只能走 copy-back：每帧把 GPU 内存
+    // 拷回系统内存，堆的压力比 PC 上大一个量级，日志里崩溃点每次都在换
+    // （nvtegra 的四个函数 / _malloc_r），说明是状态被整体写坏而不是某处判空漏了。
+    // 所以这一版直接给 4K 软件解码：不建硬件帧池，堆的压力回到与其它片源同级，
+    // 代价是帧率下降。片源够小时（非 4K）仍然优先硬件。
+    if (stats.hwdec == "nvtegra-copy" && stats.width >= 3840 &&
+        !this->triedSoftwareDec) {
+        this->retryWithSoftwareDec();
         cloud::clearPlayerPerfStats();
         return;
     }
