@@ -1904,6 +1904,7 @@ bool PlayerPage::playAt(size_t index) {
     this->triedFallbackHeaders = false;
     this->triedSoftwareDec = false;
     this->triedLocalCache = false;
+    this->triedDecoderRestart = false;
     this->statusOverride = false;
     // A new track starts: the page is live again.
     this->playbackEnded = false;
@@ -2782,6 +2783,27 @@ void PlayerPage::onMpvEvent(int event) {
                 this->lastUrl.find("://") != std::string::npos) {
                 this->triedLocalCache = true;
                 this->cacheAndPlay();
+                break;
+            }
+            // NVDEC 上的坏帧会让 ffmpeg 重建解码器，而重建之后的那几帧仍可能
+            // 带着旧硬件通道回来。逐条补判空挡不住「非空但已旧」的引用，
+            // 所以照其它播放器的做法整台重启：把解码器连状态一起换掉。
+            // 代价是这一帧有一次短暂停顿，换来的是不再崩溃。
+            if (!this->triedDecoderRestart && this->lastUrl.size() > 8) {
+                this->triedDecoderRestart = true;
+                const std::string restartUrl = this->lastUrl;
+                const std::string restartHeaders = this->lastHeaders;
+                logDebug("player: restarting decoder for a bad frame");
+                TraceLog::instance().add("player: decoder restart");
+                this->carryResumeForReload();
+                auto& mpvRestart = nxkit::MPVCore::instance();
+                mpvRestart.stop();
+                mpvRestart.command_async("set", "hwdec", "no");
+                brls::sync([this, alive = this->alive, restartUrl,
+                            restartHeaders] {
+                    if (!*alive) return;
+                    this->startUrl(restartUrl, restartHeaders);
+                });
                 break;
             }
             this->setStatus("cloud/player/error"_i18n);

@@ -313,6 +313,9 @@ private:
     /// Audio reopened from the background: the stream is still running and
     /// must be taken over instead of reloaded.
     bool resumeInPlace = false;
+    /// 已经为坏帧重启过一次解码器：NVDEC 遇到无法解析的帧会重建解码器，
+    /// 重建后的几帧仍带着旧硬件通道回来。整台重启一次就能压住。
+    bool triedDecoderRestart = false;
     /// The queue ran out and mpv has nothing left to play: closing the page
     /// must not leave a "now playing" overlay behind.
     bool playbackEnded = false;
