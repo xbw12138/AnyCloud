@@ -2667,6 +2667,12 @@ void PlayerPage::retryWithCopyBack() {
     // cache, so hand the cache's memory over before reopening the stream.
     mpv.command_async("set", "demuxer-max-bytes", "8MiB");
     mpv.command_async("set", "demuxer-max-back-bytes", "2MiB");
+    // copy-back 的帧池比直出大得多，堆压力也更高：把 4K 的缓冲深度收回来，
+    // 让解码器和 demuxer 不要同时占着大块内存。
+    mpv.command_async("set", "demuxer-readahead-secs", "30");
+    // 坏帧触发的解码器重建会让已提交的旧帧继续跑，重建路径上的错误隐藏最吃
+    // 内存。关掉它，坏帧直接丢：代价是那一帧可能花屏，换来堆的压力稳定。
+    mpv.command_async("set", "error-resilience", "default");
     this->carryResumeForReload();
     mpv.stop();
     mpv.command_async("set", "hwdec", "nvtegra-copy");
