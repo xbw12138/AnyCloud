@@ -10,7 +10,6 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <malloc.h>
 #include <cstring>
 #include <fstream>
 #include <random>
@@ -1121,8 +1120,11 @@ std::mt19937& audioRng() {
 /// 线程正在同时 malloc/free，遍历到一半会踩空指针（真机 Data Abort，栈在
 /// __malloc_update_mallinfo）。sbrk(0) 只读堆顶，不做任何遍历。
 ///
-/// 例外：诊断日志里的 mallinfo() 只在 UI 线程的每 5 秒一次的采样点调用，
-/// 那里已经有其它每帧都在跑的工作，多一次遍历不会改变崩溃时机。
+/// 这里曾经给诊断日志留过例外，理由是「每 5 秒才走一次，不会改变崩溃时机」。
+/// 2.6.17 真机证伪了它：拖动进度条后解码器要冲掉整条参考帧队列再重建，
+/// 那几秒里 malloc/free 最密，UI 线程的 mallinfo() 正好撞在半个链表上，
+/// 崩溃栈就是 publishPerfStats -> mallinfo -> __malloc_update_mallinfo。
+/// 所以性能浮层与加载日志一律只用 heapText()，UI 线程不再遍历堆。
 std::string heapText() {
     const char* begin = fake_heap_start;
     const char* end = fake_heap_end;
@@ -1139,6 +1141,30 @@ std::string heapText() {
 /// create device"），所以一次降级之后本次运行里直接走拷贝：每个文件都先试一次
 /// 直出，就等于每次开播都重启一次解码器，而 4K 上的这次重启正是崩溃高发点。
 bool gDirectRejected = false;
+
+/// 4K copy-back 播放到一两分钟后，堆里总有人的越界写把空闲块头踩成垃圾，然后
+/// 「下一个调用 malloc 的线程」死在摘链表那一步 —— 受害者换了五六个，肇事者一直
+/// 没露面。这里在开播时放一块已知内容的哨兵，每 5 秒校验一次：一旦被踩坏就把
+/// 位置与当时的播放进度写进错误日志，把范围缩到两次校验之间。
+std::vector<unsigned char> gHeapCanary;
+bool gCanaryLogged = false;
+
+void canaryArm() {
+    if (gHeapCanary.empty()) gHeapCanary.assign(4096, 0xA5);
+}
+
+void canaryCheck(double pos) {
+    if (gHeapCanary.empty() || gCanaryLogged) return;
+    for (size_t i = 0; i < gHeapCanary.size(); ++i) {
+        if (gHeapCanary[i] != 0xA5) {
+            gCanaryLogged = true;
+            ErrorLog::instance().write(
+                "heap: 哨兵在第 " + std::to_string(i) + " 字节被踩坏 pos=" +
+                std::to_string((long long)pos) + "s " + heapText());
+            return;
+        }
+    }
+}
 
 }  // namespace
 
@@ -2666,13 +2692,13 @@ void PlayerPage::retryWithCopyBack() {
     gDirectRejected = true;
     nxkit::MPVCore::PLAYER_HWDEC_METHOD = "nvtegra-copy";
     auto& mpv = nxkit::MPVCore::instance();
-    // The frame pool for a 4K copy-back decoder is far larger than the file
-    // cache, so hand the cache's memory over before reopening the stream.
-    mpv.command_async("set", "demuxer-max-bytes", "8MiB");
-    mpv.command_async("set", "demuxer-max-back-bytes", "2MiB");
-    // copy-back 的帧池比直出大得多，堆压力也更高：把 4K 的缓冲深度收回来，
-    // 让解码器和 demuxer 不要同时占着大块内存。
-    mpv.command_async("set", "demuxer-readahead-secs", "30");
+    // 4K 的码率很高（实测 50Mbps 的片源每秒 6MB 多），10MiB 的缓冲只有一秒多，
+    // 局域网稍有抖动就会让 demuxer 读到半截包 —— mpv.log 里的
+    // "Skipping invalid undecodable NALU" 就是这么来的，而它又触发 ffmpeg 重建
+    // 解码器，重建之后的旧帧带着上一代硬件状态继续跑，正是崩溃的入口。
+    // 所以 4K 把缓冲加深到 32MiB，让 demuxer 永远喂得出完整的包。
+    mpv.command_async("set", "demuxer-max-bytes", "32MiB");
+    mpv.command_async("set", "demuxer-max-back-bytes", "8MiB");
     // 解码线程数从 4 降到 2：4K copy-back 的每一路都要一份帧缓冲，线程越多
     // 同时占着的 nvtegra 表面越多，重建解码器时踩到的旧状态也越多。
     mpv.command_async("set", "vd-lavc-threads", "2");
@@ -2717,14 +2743,12 @@ void PlayerPage::onMpvEvent(int event) {
                 auto& mpvNow = nxkit::MPVCore::instance();
                 const std::string nowHwdec = mpvNow.getString("hwdec-current");
                 const int64_t nowDuration = mpvNow.getInt("duration");
-                const struct mallinfo nowHeap = mallinfo();
                 ErrorLog::instance().write(
                     "player: mpv loaded hwdec=" +
                     (nowHwdec.empty() ? std::string("none") : nowHwdec) +
                     " restarts=" + std::to_string(this->decoderRestarts) +
                     " pos=" + std::to_string((long long)mpvNow.getDouble("time-pos")) +
-                    " dur=" + std::to_string(nowDuration) +
-                    " free=" + std::to_string((long long)nowHeap.fordblks));
+                    " dur=" + std::to_string(nowDuration) + " " + heapText());
             }
             // The demuxer knows the container's audio / subtitle tracks now.
             this->scanTracks();
@@ -3136,19 +3160,20 @@ void PlayerPage::publishPerfStats() {
     // Live diagnostics: mpv.log is held open by mpv and cannot be read over the
     // LAN share while the player runs, so cache depth / throughput / drops are
     // mirrored into the trace log, which stays readable.
+    canaryArm();
     const auto now = std::chrono::steady_clock::now();
     if (now - this->lastPerfTrace >= std::chrono::seconds(5)) {
         this->lastPerfTrace = now;
-        const struct mallinfo heap = mallinfo();
-        char line[200];
+        canaryCheck(mpv.getDouble("playback-time"));
+        const std::string heap = heapText();
+        char line[240];
         snprintf(line, sizeof(line),
-                 "perf: cache=%.1fs spd=%lldKB/s drop=%lld paused=%d %dx%d "
-                 "free=%lldMB",
+                 "perf: cache=%.1fs spd=%lldKB/s drop=%lld paused=%d %dx%d %s",
                  mpv.getDouble("demuxer-cache-duration"),
                  (long long)(mpv.getInt("cache-speed") / 1024),
                  (long long)mpv.getInt("frame-drop-count"),
                  (int)mpv.getInt("paused-for-cache"), stats.width, stats.height,
-                 (long long)(heap.fordblks / (1024 * 1024)));
+                 heap.c_str());
         TraceLog::instance().add(line);
     }
 #endif

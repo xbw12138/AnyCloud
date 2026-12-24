@@ -285,7 +285,10 @@ void MPVCore::init() {
 
     // Making the loading process faster
 #if defined(__SWITCH__)
-    mpv_set_option_string(mpv, "vd-lavc-dr", "no");
+    // 直接渲染：ffmpeg 从帧池里复用缓冲，而不是每帧都 av_malloc 一块新内存。
+    // 4K NV12 一帧 8.3MB，60fps 下就是每秒约 500MB 的分配/释放，而堆只有一
+    // 十几 MB 空闲 —— 崩在 _malloc_r / _memalign_r 里就是这条路径压出来的。
+    mpv_set_option_string(mpv, "vd-lavc-dr", "yes");
     mpv_set_option_string(mpv, "vd-lavc-threads", "4");
     // The bridge is a local HTTP server and already retries failed SMB reads.
     // mpv's default libavformat reconnect restarts the whole URL from byte 0
