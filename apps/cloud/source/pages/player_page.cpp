@@ -2730,6 +2730,26 @@ void PlayerPage::onMpvEvent(int event) {
             break;
         }
         case MpvEventEnum::MPV_FILE_ERROR:
+            // 4K HEVC 的坏帧会让 ffmpeg 重建解码器，而重建之后的几帧仍可能带着
+            // 上一代的硬件状态回来。逐条补判空、按代序号校验都挡不住 —— 崩溃点
+            // 每次都换一个，最后一版甚至崩在 _malloc_r 里（堆被上一代的写入踩过）。
+            // 所以照其它播放器的做法整台重启：把解码器连状态一起换掉。
+            if (!this->triedDecoderRestart && this->lastUrl.size() > 8) {
+                this->triedDecoderRestart = true;
+                const std::string restartUrl = this->lastUrl;
+                const std::string restartHeaders = this->lastHeaders;
+                logDebug("player: restarting decoder for a bad frame");
+                TraceLog::instance().add("player: decoder restart");
+                this->carryResumeForReload();
+                auto& mpvRestart = nxkit::MPVCore::instance();
+                mpvRestart.stop();
+                brls::sync([this, alive = this->alive, restartUrl,
+                            restartHeaders] {
+                    if (!*alive) return;
+                    this->startUrl(restartUrl, restartHeaders);
+                });
+                break;
+            }
             // Live sources list several mirrors per channel and the first one
             // is regularly dead (connection refused), so walk on to the next
             // mirror instead of failing the whole channel.
@@ -2783,27 +2803,6 @@ void PlayerPage::onMpvEvent(int event) {
                 this->lastUrl.find("://") != std::string::npos) {
                 this->triedLocalCache = true;
                 this->cacheAndPlay();
-                break;
-            }
-            // NVDEC 上的坏帧会让 ffmpeg 重建解码器，而重建之后的那几帧仍可能
-            // 带着旧硬件通道回来。逐条补判空挡不住「非空但已旧」的引用，
-            // 所以照其它播放器的做法整台重启：把解码器连状态一起换掉。
-            // 代价是这一帧有一次短暂停顿，换来的是不再崩溃。
-            if (!this->triedDecoderRestart && this->lastUrl.size() > 8) {
-                this->triedDecoderRestart = true;
-                const std::string restartUrl = this->lastUrl;
-                const std::string restartHeaders = this->lastHeaders;
-                logDebug("player: restarting decoder for a bad frame");
-                TraceLog::instance().add("player: decoder restart");
-                this->carryResumeForReload();
-                auto& mpvRestart = nxkit::MPVCore::instance();
-                mpvRestart.stop();
-                mpvRestart.command_async("set", "hwdec", "no");
-                brls::sync([this, alive = this->alive, restartUrl,
-                            restartHeaders] {
-                    if (!*alive) return;
-                    this->startUrl(restartUrl, restartHeaders);
-                });
                 break;
             }
             this->setStatus("cloud/player/error"_i18n);
