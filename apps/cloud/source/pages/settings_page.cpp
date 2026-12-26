@@ -29,7 +29,6 @@
 #include "cloud/pages/sd_file_page.hpp"
 #include "cloud/pages/save_backup_page.hpp"
 #include "cloud/pages/screenshot_page.hpp"
-#include "cloud/pages/tv_page.hpp"
 #include "cloud/ui/now_playing_overlay.hpp"
 #include "cloud/ui/perf_overlay.hpp"
 #include "cloud/ui/popup.hpp"
@@ -37,8 +36,8 @@
 #include "cloud/update_check.hpp"
 #include "cloud/util/archive_extract.hpp"
 #include "cloud/util/config_backup.hpp"
-#include "cloud/util/iptv_source.hpp"
 #include "cloud/util/sd_share.hpp"
+#include "cloud/util/trace_log.hpp"
 #include "cpr/async.h"
 #include "nxkit/config.hpp"
 #ifdef NXKIT_WITH_MPV
@@ -56,18 +55,6 @@ using namespace brls::literals;
 namespace cloud {
 
 namespace {
-
-/// mpv's hwdec values, in the order the selector lists them.
-const char* const kHwdecMethods[] = {"auto", "nvtegra", "nvtegra-copy", "no"};
-const char* const kHwdecMethodKeys[] = {
-    "cloud/settings/hwdec_auto", "cloud/settings/hwdec_nvtegra",
-    "cloud/settings/hwdec_nvtegra_copy", "cloud/settings/hwdec_software"};
-
-int hwdecMethodIndex(const std::string& value) {
-    for (int i = 0; i < 4; i++)
-        if (value == kHwdecMethods[i]) return i;
-    return 0;
-}
 
 void writeBool(const char* key, bool value) {
     auto& config = nxkit::Config::instance();
@@ -543,72 +530,6 @@ std::string backupErrorText(const std::string& error) {
     return error;
 }
 
-/// Share address + QR + PIN, so a phone can join without typing the IP.
-void showShareInfo(const std::string& url) {
-    brls::Theme theme = brls::Application::getTheme();
-    brls::Box* card = makePopupCard(46);
-    card->setAlignItems(brls::AlignItems::CENTER);
-
-    brls::Label* title = new brls::Label();
-    title->setText("cloud/settings/share_title"_i18n);
-    title->setFontSize(19);
-    title->setHeight(24);
-    title->setTextColor(theme["cloud/text"]);
-    card->addView(title);
-
-    // The QR embeds the PIN so scanning lands straight in the share; the
-    // address label keeps the plain url for manual entry.
-    const std::string pin = SdShare::pin();
-    std::string qrContent = url;
-    if (!pin.empty()) qrContent += "/?pin=" + pin;
-
-    QrView* qr = new QrView();
-    qr->setWidth(220);
-    qr->setHeight(220);
-    qr->setMarginTop(16);
-    qr->setContent(qrContent);
-    card->addView(qr);
-
-    brls::Label* address = new brls::Label();
-    address->setText(url);
-    address->setFontSize(17);
-    address->setMarginTop(14);
-    address->setTextColor(theme["cloud/text"]);
-    address->setHorizontalAlign(brls::HorizontalAlign::CENTER);
-    card->addView(address);
-
-    brls::Label* pinLabel = new brls::Label();
-    pinLabel->setText(brls::getStr("cloud/settings/share_info_pin", pin));
-    pinLabel->setFontSize(14);
-    pinLabel->setMarginTop(8);
-    pinLabel->setTextColor(theme["cloud/text_secondary"]);
-    pinLabel->setHorizontalAlign(brls::HorizontalAlign::CENTER);
-    card->addView(pinLabel);
-
-    brls::Label* note = new brls::Label();
-    note->setText("cloud/settings/share_info_note"_i18n);
-    note->setFontSize(13);
-    note->setLineHeight(1.4f);
-    note->setSingleLine(false);
-    note->setWidthPercentage(100);
-    note->setMarginTop(14);
-    note->setTextColor(theme["cloud/text_secondary"]);
-    card->addView(note);
-
-    brls::Box* actions = new brls::Box(brls::Axis::ROW);
-    actions->setAlignItems(brls::AlignItems::CENTER);
-    actions->setJustifyContent(brls::JustifyContent::CENTER);
-    actions->setWidthPercentage(100);
-    actions->setMarginTop(20);
-
-    PillButton* ok = new PillButton("cloud/settings/unpack_ok"_i18n, false,
-                                    [] { brls::Application::popActivity(); });
-    ok->dropTrailingMargin();
-    actions->addView(ok);
-    card->addView(actions);
-    presentPopup(card, ok);
-}
-
 #ifdef BUILTIN_NSP
 // 桌面图标由独立的转发器标题提供。01A0 是 AnyCloud 独占段，0101-0104 已被
 // Switch小程序/应用商店 等项目占用。
@@ -923,6 +844,7 @@ brls::View* divider() {
 }  // namespace
 
 brls::View* SettingsPage::createContentView() {
+    TraceLog::instance().add("settings: page opened");
     brls::Theme theme = brls::Application::getTheme();
     auto& config = nxkit::Config::instance();
 
@@ -973,54 +895,15 @@ brls::View* SettingsPage::createContentView() {
 
     brls::Box* playback = card();
 
-    brls::View* hwdecRow = new ToggleRow(
-        "cloud/settings/hwdec"_i18n, "cloud/settings/hwdec_detail"_i18n,
-        config.getBool("player.hwdec", true), [](bool value) {
-            writeBool("player.hwdec", value);
-#ifdef NXKIT_WITH_MPV
-            // Picked up by the next playback: mpv keeps the decoder it opened,
-            // and recreating it mid-playback on a 4K file is what crashed.
-            nxkit::MPVCore::HARDWARE_DEC = value;
-#endif
-        });
-    playback->addView(hwdecRow);
-    playback->addView(divider());
-
-    // wiliwili picks a Bilibili stream codec here; AnyCloud has no such
-    // preference, so the selector chooses how mpv decodes instead.
-    const int method = hwdecMethodIndex(
-        config.getString("player.hwdec_method", "auto"));
-    std::vector<std::string> methodLabels;
-    for (const char* key : kHwdecMethodKeys)
-        methodLabels.push_back(brls::getStr(key));
-    playback->addView(new SelectRow(
-        "cloud/settings/hwdec_method"_i18n, "", methodLabels, method,
-        [](int choice) {
-            auto& cfg = nxkit::Config::instance();
-            cfg.setString("player.hwdec_method", kHwdecMethods[choice]);
-            cfg.save();
-#ifdef NXKIT_WITH_MPV
-            // Same as the toggle above: the next playback opens the decoder
-            // with this method.
-            nxkit::MPVCore::PLAYER_HWDEC_METHOD = kHwdecMethods[choice];
-#endif
-        }));
-    playback->addView(divider());
-
-    playback->addView(new ToggleRow(
-        "cloud/settings/low_quality"_i18n,
-        "cloud/settings/low_quality_detail"_i18n,
-        config.getBool("player.low_quality", false), [](bool value) {
-            writeBool("player.low_quality", value);
-        }));
-    playback->addView(divider());
-
-    playback->addView(new ToggleRow(
+    // 只有一条解码路径（硬件拷贝，见 nxkit::MPVCore::kHwdecMethod），设置里
+    // 不再给出选择：直出在本机建不出解码设备，软解扛不住 4K。
+    brls::View* showHintRow = new ToggleRow(
         "cloud/settings/show_hint"_i18n,
         "cloud/settings/show_hint_detail"_i18n,
         config.getBool("player.show_hint", true), [](bool value) {
             writeBool("player.show_hint", value);
-        }));
+        });
+    playback->addView(showHintRow);
     playback->addView(divider());
 
     playback->addView(new ToggleRow(
@@ -1090,7 +973,7 @@ brls::View* SettingsPage::createContentView() {
                            "cloud/settings/share_disabled"_i18n);
             return;
         }
-        showShareInfo(url);
+        presentShareInfo(url);
     });
 
     sharing->addView(new ToggleRow(
@@ -1142,67 +1025,8 @@ brls::View* SettingsPage::createContentView() {
     content->addView(sharing);
 
     // --- Live TV ------------------------------------------------------------
-    // Hidden from the settings page for now: TvPage and the LAN /tv entry stay
-    // compiled in, only the two rows that expose them are switched off. Flip
-    // the guard below back to 1 to bring the section back.
-#if 0
-    content->addView(sectionLabel("cloud/settings/section_tv"_i18n));
-
-    brls::Box* liveTv = card();
-
-    // "Watch TV" is only offered once a source is set; saving one appends the
-    // row, so the card stays single-row for users who never touched IPTV.
-    auto watchRowFactory = [] {
-        return new ActionRow("cloud/settings/tv_watch"_i18n, "", [] {
-            brls::Application::pushActivity(new TvPage());
-        });
-    };
-
-    ActionRow* tvSourceRow = new ActionRow(
-        "cloud/settings/tv_source"_i18n,
-        iptvSource().empty()
-            ? std::string("cloud/settings/tv_source_unset"_i18n)
-            : iptvSource(),
-        nullptr);
-    liveTv->addView(tvSourceRow);
-
-    auto watchShown = std::make_shared<bool>(false);
-    if (!iptvSource().empty()) {
-        *watchShown = true;
-        liveTv->addView(divider());
-        liveTv->addView(watchRowFactory());
-    }
-
-    tvSourceRow->setCallback([tvSourceRow, liveTv, watchShown, watchRowFactory] {
-        brls::Application::getImeManager()->openForText(
-            [tvSourceRow, liveTv, watchShown, watchRowFactory](
-                std::string typed) {
-                // iptvSetSource() trims and drops the cached playlist, so the
-                // next open fetches the new list.
-                iptvSetSource(typed);
-                const std::string source = iptvSource();
-                brls::sync([tvSourceRow, liveTv, watchShown, watchRowFactory,
-                            source] {
-                    tvSourceRow->setValue(
-                        source.empty()
-                            ? brls::getStr("cloud/settings/tv_source_unset")
-                            : source);
-                    if (!source.empty() && !*watchShown) {
-                        *watchShown = true;
-                        liveTv->addView(divider());
-                        liveTv->addView(watchRowFactory());
-                    }
-                    // Application::notify() is a no-op here, so the hint is a
-                    // one-button card like the other results.
-                    showUnpackInfo(brls::getStr("cloud/settings/tv_source"),
-                                   brls::getStr("cloud/tv/source_saved"));
-                });
-            },
-            brls::getStr("cloud/settings/tv_source"), "", 512, iptvSource());
-    });
-
-    content->addView(liveTv);
-#endif
+    // 整节挪到了「我的」页面：入口卡片 + 频道源都在这里配（看电视页的分组列表
+    // 末尾也有「频道源」「导入 .m3u」两条），设置页不再重复一份。
 
     // --- General ------------------------------------------------------------
     content->addView(sectionLabel("cloud/settings/section_general"_i18n));
@@ -1377,7 +1201,7 @@ brls::View* SettingsPage::createContentView() {
                              return true;
                          });
 
-    brls::View* first = hwdecRow;
+    brls::View* first = showHintRow;
     brls::sync([first] { brls::Application::giveFocus(first); });
 
     // Background music keeps playing here: show the "now playing" pill.

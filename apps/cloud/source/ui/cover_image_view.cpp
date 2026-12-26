@@ -99,9 +99,12 @@ void CoverImageView::draw(NVGcontext* vg, float x, float y, float width,
     int imageHeight = 0;
     nvgImageSize(vg, this->texture, &imageWidth, &imageHeight);
     if (imageWidth <= 0 || imageHeight <= 0) return;
-    // Cover fit: scale up and crop the overflow around the center.
-    float scale =
-        std::max(width / (float)imageWidth, height / (float)imageHeight);
+    // Cover fit: scale up and crop the overflow around the center. Contain
+    // (station logos, which are transparent marks) scales down to fit instead.
+    const float byWidth = width / (float)imageWidth;
+    const float byHeight = height / (float)imageHeight;
+    const float scale = this->contain ? std::min(byWidth, byHeight)
+                                      : std::max(byWidth, byHeight);
     float drawWidth = imageWidth * scale;
     float drawHeight = imageHeight * scale;
     float ox = x + (width - drawWidth) * 0.5f;

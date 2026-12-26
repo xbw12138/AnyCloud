@@ -72,35 +72,34 @@ void startMpvStream(const std::string& url, const std::string& headers) {
     auto& mpv = nxkit::MPVCore::instance();
     mpv.stop();
     mpv.reset();
-    // Use the method picked in settings: mpv reads hwdec only when its context
-    // is created, and this context lives for the whole app run, so every stream
-    // start has to apply the current choice again. A file that fell back to
-    // software decoding is reset here as well.
-    const std::string hwdec = nxkit::MPVCore::HARDWARE_DEC
-                                  ? nxkit::MPVCore::PLAYER_HWDEC_METHOD
-                                  : std::string("no");
-    mpv.command_async("set", "hwdec", hwdec);
+    // mpv reads hwdec only when its context is created, and this context lives
+    // for the whole app run, so every stream start has to apply the method
+    // again (reset() drops it along with the rest of the context).
+    mpv.command_async("set", "hwdec", nxkit::kHwdecMethod);
+    // 音频滤镜同理：mpv 只在解码器启动时读 audio-filter，每次起播都要重新下发。
+    mpv.applyAudioFilter();
     // ffmpeg's concat demuxer rejects its own entries ("Unsafe file name")
     // unless safe mode is off, and the relay's segment urls are http links.
     mpv.command_async("set", "demuxer-lavf-o", "safe=0");
-    // Live HLS ships 10-15s segments and a three-entry playlist, so the 10MiB
-    // file cache barely covers one segment: a single slow segment stalls the
-    // picture. Live keeps a deeper forward-only buffer instead.
+    // 卡顿的那几次播放，perf 日志里 demuxer 缓存全是空的（0~5 秒），顺畅的
+    // 那几次都是满的 —— 缓冲不够深时，一次网络抖动就把画面抽干。堆有 3GB 多，
+    // 内存不是约束，所以把缓冲一路加深到能盖住整段抖动。
     const bool hls = url.find(".m3u8") != std::string::npos ||
                      url.find(".m3u") != std::string::npos;
     if (hls) {
-        mpv.command_async("set", "demuxer-max-bytes", "32MiB");
-        mpv.command_async("set", "demuxer-max-back-bytes", "4MiB");
-        mpv.command_async("set", "demuxer-readahead-secs", "15");
-        mpv.command_async("set", "cache-secs", "30");
+        mpv.command_async("set", "demuxer-max-bytes", "64MiB");
+        mpv.command_async("set", "demuxer-max-back-bytes", "8MiB");
+        mpv.command_async("set", "demuxer-readahead-secs", "20");
+        mpv.command_async("set", "cache-secs", "40");
     } else {
-        // 4K from a drive runs at 3-6x the 1080p bitrate, so a 10MiB forward
-        // cache barely holds a second and every network hiccup shows up as a
-        // stutter: keep a deeper buffer and let the readahead actually fill it.
-        mpv.command_async("set", "demuxer-max-bytes", "40MiB");
-        mpv.command_async("set", "demuxer-max-back-bytes", "5MiB");
-        mpv.command_async("set", "demuxer-readahead-secs", "3");
-        mpv.command_async("set", "cache-secs", "10");
+        // 4K 从网盘/局域网取流要 3-6MB/s，10MiB 的前向缓冲只够一秒多；
+        // 120MiB 能存下二十多秒，抖动进来时解码端根本感觉不到。
+        // 预缓冲同样加深：喂得慢的片源（实测有 jellyfin 片源只有 300KB/s）
+        // 靠缓冲垫住，代价只是起播多等一会儿。
+        mpv.command_async("set", "demuxer-max-bytes", "120MiB");
+        mpv.command_async("set", "demuxer-max-back-bytes", "8MiB");
+        mpv.command_async("set", "demuxer-readahead-secs", "8");
+        mpv.command_async("set", "cache-secs", "30");
     }
     // ffmpeg would send mpv's own (Lavf/mpv) User-Agent instead of the one the
     // provider signed the link with, which makes some CDNs answer 403.

@@ -67,6 +67,21 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE VERSION="1.0.0")
 
 if (NOT PROJECT_KEYSET)
     SET(PROJECT_KEYSET "${PROJECT_BINARY_DIR}/prod.keys")
+
+    # 这份 keyset 只在缺的时候才去下：下载写在 configure 里，而 configure 每次构建
+    # 都跑，于是本地已经备好的一份好钥匙也会被上游顶掉。上游那份是会变的
+    # —— 2026-12 那次把 keyblob_mac_key_source 截成了 6 字节，hacBrewPack 直接
+    # 报 "Key (...) must be 32 hex digits!" 把整个 cloud.nro 编译带崩。
+    set(_keyset_ok FALSE)
+    if (EXISTS "${PROJECT_KEYSET}")
+        file(STRINGS "${PROJECT_KEYSET}" _keyset_probe
+            REGEX "^keyblob_mac_key_source[ \t]*=[ \t]*[0-9a-fA-F]{32}$")
+        if (_keyset_probe)
+            set(_keyset_ok TRUE)
+        endif()
+    endif()
+
+    if (NOT _keyset_ok)
     # Prefer curl (CMake's file(DOWNLOAD) can fail silently on some macOS setups)
     find_program(CURL_EXE NAMES curl)
     if (CURL_EXE)
@@ -84,6 +99,7 @@ if (NOT PROJECT_KEYSET)
         endif()
     else()
         message(FATAL_ERROR "Failed to download prod.keys. Download manually from https://raw.githubusercontent.com/externalEmu/s/master/prod.keys and set -DPROJECT_KEYSET=/path/to/prod.keys")
+    endif()
     endif()
 endif ()
 

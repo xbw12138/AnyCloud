@@ -7,7 +7,6 @@
 #include "cloud/util/live_lines.hpp"
 
 #include <chrono>
-#include <thread>
 
 #include "cloud/util/trace_log.hpp"
 #include "nxkit/http_client.hpp"
@@ -96,17 +95,16 @@ double probeLiveLine(const std::string& url, int timeoutMs) {
 std::vector<double> probeLiveLines(const std::vector<std::string>& urls,
                                    int timeoutMs) {
     std::vector<double> speeds(urls.size(), 0.0);
-    if (urls.empty()) return speeds;
-    std::vector<std::thread> workers;
-    workers.reserve(urls.size());
+    // One line after the other on the calling thread. Each std::thread takes a
+    // whole stack from the process heap, and asking for one thread per mirror
+    // right after the player page started is what used to kill the app
+    // (std::system_error / std::terminate when creation fails).
     for (size_t i = 0; i < urls.size(); i++) {
-        // Each mirror gets its own connection so the probes do not queue
-        // behind each other (that is the whole point of the measurement).
-        workers.emplace_back(
-            [&urls, &speeds, i, timeoutMs] { speeds[i] = probeLiveLine(urls[i], timeoutMs); });
-    }
-    for (auto& worker : workers) worker.join();
-    for (size_t i = 0; i < speeds.size(); i++) {
+        try {
+            speeds[i] = probeLiveLine(urls[i], timeoutMs);
+        } catch (...) {
+            speeds[i] = 0.0;
+        }
         TraceLog::instance().add("live: line " + std::to_string(i + 1) +
                                  " speed=" + std::to_string((int)speeds[i]) +
                                  "KB/s");

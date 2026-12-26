@@ -29,9 +29,11 @@
 
 #include <borealis.hpp>
 #include <borealis/core/virtual_pad.hpp>
+#include <cpr/async.h>
 
 #include "cloud/drive/music_session.hpp"
 #include "cloud/pages/player_page.hpp"
+#include "cloud/pages/profile_page.hpp"
 #include "cloud/util/iptv_source.hpp"
 #include "cloud/util/live_lines.hpp"
 #include "cloud/util/trace_log.hpp"
@@ -1309,30 +1311,6 @@ std::string tvErrorText(const std::string& error) {
     return error;
 }
 
-/// Playlists often carry a pseudo entry that only reports when the list was
-/// generated ("更新时间" group, or a bare "2026-12-03 05:15:27" name). The
-/// parser drops them, and the page filters them once more so a cache written
-/// by an older build cannot show up either.
-bool isPseudoTvChannel(const IptvChannel& channel) {
-    if (channel.group.find("更新时间") != std::string::npos) return true;
-    if (channel.name == "更新时间") return true;
-    size_t cursor = 0;
-    for (int part = 0; part < 3; part++) {
-        const size_t begin = cursor;
-        while (cursor < channel.name.size() &&
-               std::isdigit((unsigned char)channel.name[cursor]) != 0)
-            cursor++;
-        const size_t digits = cursor - begin;
-        if (part == 0 ? digits != 4 : (digits < 1 || digits > 2)) return false;
-        if (part < 2) {
-            if (cursor >= channel.name.size() || channel.name[cursor] != '-')
-                return false;
-            cursor++;
-        }
-    }
-    return true;
-}
-
 /// Channel currently playing, process wide (the player is a singleton too).
 std::atomic<int> gTvChannel{-1};
 
@@ -1368,9 +1346,10 @@ std::string tvPage(const std::string& query) {
     }
 
     const int current = gTvChannel.load();
+    const IptvGrouping grouping = groupChannels(snapshot.channels);
     size_t channelCount = 0;
-    for (const IptvChannel& channel : snapshot.channels)
-        if (!isPseudoTvChannel(channel)) channelCount++;
+    for (const std::vector<size_t>& member : grouping.members)
+        channelCount += member.size();
     const std::string updated = snapshot.updatedAt.empty()
                                     ? std::string("尚未更新")
                                     : "更新于 " + snapshot.updatedAt;
@@ -1399,31 +1378,15 @@ std::string tvPage(const std::string& query) {
     body += "</div></section>";
 
     // Channels keep the order of the playlist, groups keep the order in which
-    // they first appear.
-    std::vector<std::string> groups;
-    std::vector<std::vector<size_t>> members;
-    std::map<std::string, size_t> groupIndex;
-    for (size_t i = 0; i < snapshot.channels.size(); i++) {
-        const std::string& group = snapshot.channels[i].group;
-        auto found = groupIndex.find(group);
-        if (found == groupIndex.end()) {
-            groupIndex[group] = groups.size();
-            groups.push_back(group);
-            members.push_back(std::vector<size_t>{i});
-        } else {
-            members[found->second].push_back(i);
-        }
-    }
-
+    // they first appear — same helper the TV page uses.
     if (channelCount == 0)
         body += "<div class=\"card empty\">还没有频道，点「刷新」重新拉取试试"
                 "</div>";
 
-    for (size_t g = 0; g < groups.size(); g++) {
+    for (size_t g = 0; g < grouping.groups.size(); g++) {
         std::string rows;
-        for (size_t index : members[g]) {
+        for (size_t index : grouping.members[g]) {
             const IptvChannel& channel = snapshot.channels[index];
-            if (isPseudoTvChannel(channel)) continue;
             const std::string number = std::to_string(index);
             const bool on = current == (int)index;
             rows += "<div class=\"tvrow";
@@ -1441,8 +1404,11 @@ std::string tvPage(const std::string& query) {
             rows += "</div></div>";
         }
         if (rows.empty()) continue;
+        // 浏览器有 emoji 字体，画出来不会坏；但分组名会被写进 tv_recent，那
+        // 一份是 NanoVG 画的，得是剥过的。两边都用同一个剥法。
+        const std::string title = stripEmoji(grouping.groups[g]);
         body += "<div class=\"tvgroup\">" +
-                htmlEscape(groups[g].empty() ? std::string("未分组") : groups[g]) +
+                htmlEscape(title.empty() ? std::string("未分组") : title) +
                 "</div>";
         body += "<section class=\"card list\">" + rows + "</section>";
     }
@@ -1784,22 +1750,19 @@ private:
 void playPushedUrl(const std::string& url, const std::string& title,
                    const std::string& headers,
                    const std::vector<std::string>& lines = {},
-                   size_t lineIndex = 0) {
-    // A remote control that pushes a live channel sends every mirror; start the
-    // fastest one the same way the TV page does.
-    std::string startUrl = url;
-    if (lines.size() > 1) {
-        const std::vector<double> speeds = probeLiveLines(lines);
-        size_t best = lineIndex < lines.size() ? lineIndex : 0;
-        for (size_t i = 0; i < speeds.size(); i++)
-            if (speeds[i] > speeds[best]) best = i;
-        lineIndex = best;
-        startUrl = lines[best];
-    }
-    auto provider = std::make_shared<PushProvider>(startUrl, headers);
+                   size_t lineIndex = 0);
+
+void playTvChannel(const IptvChannel& channel, int channelIndex,
+                   size_t lineIndex);
+
+void playPushedUrl(const std::string& url, const std::string& title,
+                   const std::string& headers,
+                   const std::vector<std::string>& lines,
+                   size_t lineIndex) {
+    auto provider = std::make_shared<PushProvider>(url, headers);
 
     DriveFile file;
-    file.id = startUrl;
+    file.id = url;
     file.name = title.empty() ? nameFromUrl(url) : title;
     file.providerId = "push";
     file.provider = "LAN";
@@ -1811,7 +1774,43 @@ void playPushedUrl(const std::string& url, const std::string& title,
     auto* page = new PlayerPage(provider, std::move(playlist), 0,
                                 isAudioName(file.name));
     page->setLiveLines(lines, lineIndex);
+    // 直播台把换台接上，播放器的设置菜单才不会把它当成点播 —— 少了这一笔就
+    // 会多出一排直播用不上的倍速 / 清晰度 / 字幕 / 循环，而且 L / R 按了没
+    // 反应。换台走的是 /tv/step 同一套 neighbourChannel。
+    if (!lines.empty())
+        page->setLiveChannels([](int step) {
+            const std::vector<IptvChannel> channels =
+                iptvSnapshot(false).channels;
+            const int next = neighbourChannel(channels, gTvChannel.load(), step);
+            if (next < 0) return;
+            playTvChannel(channels[(size_t)next], next, 0);
+        });
     brls::Application::pushActivity(new brls::Activity(page));
+
+    // 测速挪到后台：手机点完台就该立刻看到画面。原来在这儿探测完所有镜像才
+    // 起播，主线程跟着卡一下。测出更快的线再换过去（跟看电视页一个做法）。
+    if (lines.size() < 2) return;
+    const std::string name = file.name;
+    cpr::async([page, lines, lineIndex, name] {
+        std::vector<double> speeds;
+        try {
+            speeds = probeLiveLines(lines);
+        } catch (...) {
+            return;
+        }
+        size_t best = 0;
+        for (size_t i = 0; i < speeds.size(); i++)
+            if (speeds[i] > speeds[best]) best = i;
+        if (best == lineIndex) return;
+        brls::sync([page, lines, best, name] {
+            // 测速期间用户可能已经换台了。
+            if (page->fileName() != name) return;
+            page->setLiveLines(lines, best);
+            page->playChannelUrl(name, lines[best]);
+            TraceLog::instance().add("share: 换到更快的线路 " +
+                                     std::to_string(best + 1));
+        });
+    });
 }
 
 void serveUpload(int fd, const Request& request) {
@@ -1907,6 +1906,9 @@ void serveTvSource(int fd, const Request& request) {
     iptvSetSource(source);
     TraceLog::instance().add(source.empty() ? "share: tv source cleared"
                                             : "share: tv source saved");
+    // 源是从手机发过来的，「我的」页那张卡的按钮文案写着它 —— 界面这边没人
+    // 通知，卡片就会一直停在旧文案上。回主线程叫它重建一次。
+    brls::sync([] { refreshLiveTvCard(); });
     sendText(fd, "HTTP/1.1 302 Found\r\nLocation: " + withPin("/tv") +
                      "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
 }
@@ -1918,14 +1920,38 @@ void serveTvRefresh(int fd) {
                      "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
 }
 
-/// Hands one line of a channel to the player; the player itself may only be
-/// touched on the main thread.
-void playTvLine(int channelIndex, const std::string& url,
-                const std::string& title, const std::vector<std::string>& lines,
-                size_t lineIndex) {
+/// Hands one channel to the player; the player itself may only be touched on
+/// the main thread. Also remembers the pick — the Switch side reads it back
+/// (the profile page card draws the recently watched channels), so a channel
+/// chosen from a phone shows up there too.
+void playTvChannel(const IptvChannel& channel, int channelIndex,
+                   size_t lineIndex) {
+    if (channel.urls.empty()) return;
+    if (lineIndex >= channel.urls.size()) lineIndex = 0;
     gTvChannel.store(channelIndex);
-    brls::sync([url, title, lines, lineIndex] {
-        playPushedUrl(url, title, "", lines, lineIndex);
+
+    // The group index goes into the config so the TV page lands back on the
+    // group the channel lives in.
+    int groupIndex = -1;
+    const IptvGrouping grouping = groupChannels(iptvSnapshot(false).channels);
+    for (size_t g = 0; g < grouping.groups.size() && groupIndex < 0; g++) {
+        for (size_t index : grouping.members[g]) {
+            if ((int)index == channelIndex) {
+                groupIndex = (int)g;
+                break;
+            }
+        }
+    }
+    tvRecordWatched(channel, groupIndex);
+    // 手机上挑的这条线路也记下来：回 Switch 直接用它，不用再从第 1 条重测。
+    tvRecordLine(channel.name, lineIndex);
+
+    brls::sync([channel, lineIndex] {
+        playPushedUrl(channel.urls[lineIndex], channel.name, "", channel.urls,
+                      lineIndex);
+        // 手机点完台，Switch 上「我的」页那张卡要跟着换文案 —— 回主线程叫它
+        // 重建一次，跟 serveTvSource 一样的道理。
+        refreshLiveTvCard();
     });
 }
 
@@ -1942,16 +1968,14 @@ void serveTvPlay(int fd, const Request& request) {
         replyError(fd, 400, "invalid channel");
         return;
     }
-    const IptvChannel& channel = channels[(size_t)index];
-    if (line < 0 || (size_t)line >= channel.urls.size()) {
+    if (line < 0 || (size_t)line >= channels[(size_t)index].urls.size()) {
         replyError(fd, 400, "invalid line");
         return;
     }
 
     TraceLog::instance().add("share: tv play " + std::to_string(index) + "/" +
                              std::to_string(line));
-    playTvLine((int)index, channel.urls[(size_t)line], channel.name,
-               channel.urls, (size_t)line);
+    playTvChannel(channels[(size_t)index], (int)index, (size_t)line);
     sendText(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
                  "Content-Length: 2\r\nConnection: close\r\n\r\nok");
 }
@@ -1964,35 +1988,15 @@ void serveTvStep(int fd, const Request& request) {
         return;
     }
     const std::vector<IptvChannel> channels = iptvSnapshot(false).channels;
-    const int total = (int)channels.size();
-    if (total == 0) {
-        replyError(fd, 400, "no channel");
-        return;
-    }
-
-    int next = -1;
-    const int current = gTvChannel.load();
-    if (current < 0 || current >= total) {
-        // Nothing playing yet: the first (or last) playable channel.
-        for (int i = 0; i < total && next < 0; i++) {
-            const int index = direction > 0 ? i : total - 1 - i;
-            if (!channels[(size_t)index].urls.empty()) next = index;
-        }
-    } else {
-        for (int step = 0; step < total && next < 0; step++) {
-            const int index = ((current + direction * (step + 1)) % total + total) %
-                              total;
-            if (!channels[(size_t)index].urls.empty()) next = index;
-        }
-    }
+    const int next = neighbourChannel(channels, gTvChannel.load(),
+                                      (int)direction);
     if (next < 0) {
         replyError(fd, 400, "no channel");
         return;
     }
 
-    const IptvChannel& channel = channels[(size_t)next];
     TraceLog::instance().add("share: tv step " + std::to_string(direction));
-    playTvLine(next, channel.urls.front(), channel.name, channel.urls, 0);
+    playTvChannel(channels[(size_t)next], next, 0);
     sendText(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
                  "Content-Length: 2\r\nConnection: close\r\n\r\nok");
 }

@@ -43,4 +43,9 @@ void presentConfirm(const std::string& title, const std::string& message,
                     const std::string& confirmText, bool danger,
                     std::function<void()> onConfirm);
 
+/// Share address + QR + PIN, so a phone can join the LAN share without typing
+/// the IP. The QR embeds the PIN; the label keeps the plain url for manual
+/// entry.
+void presentShareInfo(const std::string& url);
+
 }  // namespace cloud

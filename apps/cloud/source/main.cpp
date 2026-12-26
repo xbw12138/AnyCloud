@@ -108,6 +108,11 @@ int main(int argc, char** argv) {
         }
         cloud::ErrorLog::instance().write(reason);
         cloud::TraceLog::instance().flush("terminate");
+        // A deliberate null write instead of abort(): atmosphere only writes a
+        // crash report for a data abort, and that report (PC + stack) is what
+        // makes the crash locatable with the build's .elf. abort() leaves no
+        // report at all.
+        *(volatile int*)nullptr = 0;
         std::abort();
     });
 
@@ -150,18 +155,6 @@ int main(int argc, char** argv) {
         // on the first playback, so applying them here (after runApp() loaded
         // config.json, before any player exists) is early enough.
 #ifdef NXKIT_WITH_MPV
-        auto& settings = nxkit::Config::instance();
-        nxkit::MPVCore::HARDWARE_DEC = settings.getBool("player.hwdec", true);
-        const std::string method =
-            settings.getString("player.hwdec_method", "auto");
-        // An unknown value would make mpv fail to create the decoder.
-        nxkit::MPVCore::PLAYER_HWDEC_METHOD =
-            (method == "auto" || method == "nvtegra" ||
-             method == "nvtegra-copy" || method == "no")
-                ? method
-                : "auto";
-        nxkit::MPVCore::LOW_QUALITY =
-            settings.getBool("player.low_quality", false);
         // Small demuxer cache so large streams do not stutter. The bridge
         // serves from the LAN, so 10 MiB forward is plenty; the 4K copy-back
         // decoder needs the heap more than the cache does.

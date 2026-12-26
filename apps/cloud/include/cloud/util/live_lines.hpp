@@ -13,9 +13,10 @@ namespace cloud {
 /// of the first segment, so it reflects what playback will actually get.
 double probeLiveLine(const std::string& url, int timeoutMs = 4000);
 
-/// Probes every mirror in parallel and returns its speed in KB/s, in the same
-/// order as `urls`. Safe to call from a worker thread; blocks up to
-/// `timeoutMs` plus the playlist fetches.
+/// Probes every mirror and returns its speed in KB/s, in the same order as
+/// `urls`. The probes run one after the other on the calling thread (each
+/// parallel probe would cost a thread stack), so this blocks up to
+/// `timeoutMs` times the number of mirrors: call it from a worker thread.
 std::vector<double> probeLiveLines(const std::vector<std::string>& urls,
                                    int timeoutMs = 4000);
 

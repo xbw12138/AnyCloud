@@ -44,6 +44,7 @@ extern "C" char* fake_heap_end;
 #include "cloud/util/media_order.hpp"
 #include "cloud/util/music_meta.hpp"
 #include "cloud/util/range_relay.hpp"
+#include "cloud/util/sub_search.hpp"
 #include "cloud/util/text_encoding.hpp"
 #include "cpr/async.h"
 #include "nxkit/config.hpp"
@@ -1099,10 +1100,46 @@ const AspectOption kAspects[] = {
 };
 const int kAspectCount = (int)(sizeof(kAspects) / sizeof(kAspects[0]));
 
+/// 响度归一目标（LUFS）档位。第一档是关闭，之后是常用三档。
+const char* const kLoudnormValues[] = {"", "-23.0", "-18.0", "-16.0"};
+const int kLoudnormCount =
+    (int)(sizeof(kLoudnormValues) / sizeof(kLoudnormValues[0]));
+/// 均衡器预设：全部 0 dB 时显示「平直」，其余按听感命名。
+struct EqPreset {
+    const char* key;
+    int gains[8];
+};
+const EqPreset kEqPresets[] = {
+    {"cloud/player/eq_flat", {0, 0, 0, 0, 0, 0, 0, 0}},
+    {"cloud/player/eq_rock", {-4, -2, 0, 2, 4, 5, 5, 4}},
+    {"cloud/player/eq_pop", {2, 3, 4, 2, -1, -1, 2, 4}},
+    {"cloud/player/eq_classical", {4, 3, 1, 0, -1, 0, 2, 4}},
+    {"cloud/player/eq_bass_boost", {6, 5, 3, 1, 0, 0, 0, 0}},
+    {"cloud/player/eq_vocal_boost", {-2, -1, 0, 2, 4, 5, 4, 2}},
+};
+const int kEqPresetCount = (int)(sizeof(kEqPresets) / sizeof(kEqPresets[0]));
+
 std::string aspectLabel(const AspectOption& option) {
     if (strncmp(option.label, "cloud/", 6) == 0)
         return brls::getStr(option.label);
     return option.label;
+}
+
+/// 响度归一档位文案：关闭用不带参数的 key，其余带 LUFS 值。
+std::string loudnormLabel(int index) {
+    if (index <= 0) return brls::getStr("cloud/player/loudnorm_off");
+    const char* value = index < kLoudnormCount ? kLoudnormValues[index] : "";
+    return brls::getStr("cloud/player/loudnorm_value", value);
+}
+
+/// 当前均衡器增益与哪条预设一致，找不到时返回 -1（菜单会显示「自定义」）。
+int eqPresetIndex(const std::vector<int>& gains) {
+    if (gains.size() < 8) return 0;
+    for (int i = 0; i < kEqPresetCount; i++)
+        if (std::equal(kEqPresets[i].gains, kEqPresets[i].gains + 8,
+                       gains.begin()))
+            return i;
+    return -1;
 }
 
 /// Random generator shared by every shuffle round of the session.
@@ -1136,11 +1173,6 @@ std::string heapText() {
     return "committed=" + std::to_string(committed) +
            " total=" + std::to_string(total);
 }
-
-/// 本机 ffmpeg 的 nvtegra 直出在建解码设备时就失败（mpv.log: "Could not
-/// create device"），所以一次降级之后本次运行里直接走拷贝：每个文件都先试一次
-/// 直出，就等于每次开播都重启一次解码器，而 4K 上的这次重启正是崩溃高发点。
-bool gDirectRejected = false;
 
 /// 4K copy-back 播放到一两分钟后，堆里总有人的越界写把空闲块头踩成垃圾，然后
 /// 「下一个调用 malloc 的线程」死在摘链表那一步 —— 受害者换了五六个，肇事者一直
@@ -1391,6 +1423,8 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
     } else {
         // A video replaces whatever music was playing in the background.
         MusicSession::instance().clear();
+        // 这里不能设底色：Box::draw 在 mpv.draw() 之后跑，不透明的黑底会把
+        // 画面整个盖掉。加载期的黑由 MPVCore 建好 FBO 时清一次黑来保证。
         // Clean overlay without any dark gradient: only the title at the top,
         // the progress bar pinned to the bottom edge and a small status / key
         // line above it, so the picture stays untouched.
@@ -1422,7 +1456,9 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
         this->hintLabel->setSingleLine(true);
         this->hintLabel->setTextColor(nvgRGBA(255, 255, 255, 145));
         this->hintLabel->setText(this->showKeyHint
-                                     ? "cloud/player/hint_video"_i18n
+                                     ? (this->liveChannelSwitch
+                                            ? "cloud/tv/hint"_i18n
+                                            : "cloud/player/hint_video"_i18n)
                                      : std::string());
         bottom->addView(this->hintLabel);
 
@@ -1539,14 +1575,14 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
     this->registerAction(
         "", brls::BUTTON_LEFT,
         [this](brls::View*) -> bool {
-            this->seekBy(-10);
+            this->switchLiveChannel(-1);
             return true;
         },
         true, true);
     this->registerAction(
         "", brls::BUTTON_RIGHT,
         [this](brls::View*) -> bool {
-            this->seekBy(10);
+            this->switchLiveChannel(1);
             return true;
         },
         true, true);
@@ -1633,11 +1669,16 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
 
     if (!this->isAudio) {
         // Y opens the playlist too: quality and tracks now live in the X
-        // settings menu.
+        // settings menu. On the TV page the playlist holds a single channel,
+        // so Y opens the channel list instead (电视家: menu -> channel list).
         this->registerAction(
             "cloud/player/playlist"_i18n, brls::BUTTON_Y,
             [this](brls::View*) -> bool {
                 this->showOsd();
+                if (this->liveChannelList) {
+                    this->liveChannelList();
+                    return true;
+                }
                 this->showPlaylistMenu();
                 return true;
             });
@@ -1652,12 +1693,18 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
     }
 
     // X opens one settings menu for speed, aspect, loop mode and the sleep
-    // timer; works for audio too.
+    // timer; works for audio too. PLUS opens the online subtitle search.
     this->registerAction(
         "cloud/player/menu"_i18n, brls::BUTTON_X,
         [this](brls::View*) -> bool {
             this->showOsd();
             this->showSettingsMenu();
+            return true;
+        });
+    this->registerAction(
+        "cloud/player/sub_search"_i18n, brls::BUTTON_START,
+        [this](brls::View*) -> bool {
+            this->showSubSearchMenu();
             return true;
         });
 
@@ -1670,7 +1717,9 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
         });
 #endif
 
+    TraceLog::instance().add("player: ctor -> play");
     this->play();
+    TraceLog::instance().add("player: ctor done");
 }
 
 PlayerPage::~PlayerPage() {
@@ -1751,18 +1800,6 @@ void PlayerPage::play() {
     TraceLog::instance().add(std::string("player: play ") +
                              (this->isAudio ? "audio" : "video"));
     this->triedCopyBack = false;
-    // 一次 4K 片的直出失败会把全局解码方式改成「拷贝」（retryWithCopyBack），
-    // 那之后本次运行里所有片源都会用拷贝，设置页选的却还是「直出」。每个新
-    // 文件都从配置重新读一遍，保证用户的选择只对真正需要降级的那个文件生效。
-    nxkit::MPVCore::HARDWARE_DEC =
-        nxkit::Config::instance().getBool("player.hwdec", true);
-    nxkit::MPVCore::PLAYER_HWDEC_METHOD =
-        nxkit::Config::instance().getString("player.hwdec_method", "auto");
-    // 直出在本机建不出解码设备，已经验证过一次就不再重试，免得每次开播都
-    // 失败一次再重启（4K 片源上这次重启最容易把解码线程带崩）。
-    if (gDirectRejected && (nxkit::MPVCore::PLAYER_HWDEC_METHOD == "nvtegra" ||
-                            nxkit::MPVCore::PLAYER_HWDEC_METHOD == "auto"))
-        nxkit::MPVCore::PLAYER_HWDEC_METHOD = "nvtegra-copy";
     ErrorLog::instance().write("player: heap " + heapText());
 #ifdef NXKIT_WITH_MPV
     if (this->isAudio) {
@@ -1790,12 +1827,15 @@ void PlayerPage::play() {
     // still be in flight. Remember which file this answer belongs to so a late
     // reply can never start the old video again.
     const std::string fileId = this->file.id;
+    TraceLog::instance().add("player: request videoStreams");
     this->provider->videoStreams(
         this->file.id,
         [this, alive = this->alive, fileId](
             const std::vector<VideoStream>& streams, const std::string& def,
             const std::string& error) {
+            TraceLog::instance().add("player: streams cb -> sync");
             brls::sync([this, alive, fileId, streams, def, error] {
+                TraceLog::instance().add("player: streams apply");
                 if (!*alive) return;
                 if (this->file.id != fileId) return;
                 logDebug("player: streams n=" + std::to_string(streams.size()) +
@@ -1832,6 +1872,7 @@ void PlayerPage::play() {
 
 void PlayerPage::playOriginal() {
     logDebug("player: requesting download info");
+    TraceLog::instance().add("player: playOriginal");
     // The raw link has its own duration; drop any length left by a transcoded
     // stream so the seek bar does not lie.
     this->streamDuration = 0;
@@ -1841,7 +1882,9 @@ void PlayerPage::playOriginal() {
         [this, alive = this->alive, fileId](
             const std::string& url, const std::string& headers,
             const std::string& error) {
+            TraceLog::instance().add("player: downloadInfo cb -> sync");
             brls::sync([this, alive, fileId, url, headers, error] {
+                TraceLog::instance().add("player: downloadInfo apply");
                 if (!*alive) return;
                 if (this->file.id != fileId) return;
                 logDebug("player: download info err=" + error +
@@ -1931,7 +1974,6 @@ bool PlayerPage::playAt(size_t index) {
     this->lastHeaders.clear();
     this->fallbackHeaders.clear();
     this->triedFallbackHeaders = false;
-    this->triedSoftwareDec = false;
     this->triedLocalCache = false;
     this->triedDecoderRestart = false;
     this->decoderRestarts = 0;
@@ -2186,18 +2228,77 @@ void PlayerPage::showLoopMenu() {
     brls::Application::pushActivity(new brls::Activity(dropdown));
 }
 
+/// 手动换线路：直播频道常常挂了好几条镜像，第一条时不时是死的（连接被拒），
+/// 或者能连上但慢得卡。X 菜单里列出全部线路，选中就在这个页面上重起。
+void PlayerPage::showLineMenu() {
+    if (this->liveLines.empty()) return;
+    std::vector<std::string> options;
+    for (size_t i = 0; i < this->liveLines.size(); i++)
+        options.push_back(brls::getStr("cloud/player/line", (int)i + 1));
+    auto choice = std::make_shared<int>(-1);
+    brls::Dropdown* dropdown = new brls::Dropdown(
+        "cloud/player/line_menu"_i18n, options,
+        [choice](int selected) { *choice = selected; },
+        (int)this->liveLineIndex, [this, choice](int) {
+            if (*choice < 0 || *choice >= (int)this->liveLines.size()) return;
+            this->liveLineIndex = *choice;
+            TraceLog::instance().add("player: 手动换线路 " +
+                                     std::to_string(*choice + 1));
+            // 用户亲自挑的这条就是最好的：让调用方记下来，下次打开直接用它。
+            if (this->onLiveLinePicked) this->onLiveLinePicked((size_t)*choice);
+            this->playChannelUrl(this->fileName(), this->liveLines[*choice]);
+        });
+    brls::Application::pushActivity(new brls::Activity(dropdown));
+}
+
 void PlayerPage::loadPlaybackSettings() {
     auto& config = nxkit::Config::instance();
     const double speed = config.getDouble("player.speed", 1.0);
     if (speed >= 0.5 && speed <= 2.0) this->playbackSpeed = speed;
     const int aspect = config.getInt("player.aspect", 0);
     if (aspect >= 0 && aspect < kAspectCount) this->aspectIndex = aspect;
+    // 响度归一与均衡器同样要回灌到 mpv 静态量：起播路径按这些值下发滤镜。
+    // （在 NXKIT_WITH_MPV 之外也用得到 —— mpv 核心只在启用时存在。）
+    const int loudnorm = config.getInt("player.loudnorm_index", 0);
+    if (loudnorm >= 0 && loudnorm < kLoudnormCount)
+        this->loudnormIndex = loudnorm;
+    // 均衡器存成字符串 "0,0,4,4,..."（8 个频点），与 speed/aspect 的存储方式
+    // 一致；解析失败就退回全平直。
+    const std::string stored = config.getString("player.eq_gains", "");
+    if (!stored.empty()) {
+        this->eqGains.clear();
+        std::string token;
+        for (size_t i = 0; i <= stored.size(); i++) {
+            if (i == stored.size() || stored[i] == ',') {
+                if (!token.empty()) {
+                    try {
+                        this->eqGains.push_back(std::stoi(token));
+                    } catch (...) {
+                    }
+                    token.clear();
+                }
+                continue;
+            }
+            token += stored[i];
+        }
+    }
+    while (this->eqGains.size() < 8) this->eqGains.push_back(0);
+    this->eqGains.resize(8);
+    // 字幕延迟 / 字号与倍速、画面比例同一套记忆：进页即恢复。
+    const double subDelay = config.getDouble("player.sub_delay", 0.0);
+    if (subDelay >= -1.0 && subDelay <= 1.0) this->subDelay = subDelay;
+    const int subSize = config.getInt("player.sub_font_size", 45);
+    if (subSize >= 20 && subSize <= 80) this->subFontSize = subSize;
     this->subtitlesEnabled = config.getBool("player.subtitles", true);
     this->showKeyHint = config.getBool("player.show_hint", true);
     this->autoplayNext = config.getBool("player.autoplay", true);
     this->liveSubtitles = config.getBool("player.live_subtitles", false);
 
 #ifdef NXKIT_WITH_MPV
+    nxkit::MPVCore::LOUDNORM_NORM =
+        this->loudnormIndex > 0 ? kLoudnormValues[this->loudnormIndex]
+                                : std::string();
+    nxkit::MPVCore::EQ_GAINS = this->eqGains;
     const int volume = config.getInt("player.volume", -1);
     // On the console the volume lives in the system settings (audctl) and
     // already survives a restart; scaling mpv on top of that would apply the
@@ -2215,6 +2316,15 @@ void PlayerPage::storePlaybackSettings() {
     auto& config = nxkit::Config::instance();
     config.setDouble("player.speed", this->playbackSpeed);
     config.setInt("player.aspect", this->aspectIndex);
+    config.setInt("player.loudnorm_index", this->loudnormIndex);
+    std::string gains;
+    for (size_t i = 0; i < this->eqGains.size(); i++) {
+        if (i) gains += ",";
+        gains += std::to_string(this->eqGains[i]);
+    }
+    config.setString("player.eq_gains", gains);
+    config.setDouble("player.sub_delay", this->subDelay);
+    config.setInt("player.sub_font_size", this->subFontSize);
     config.setBool("player.subtitles", this->subtitlesEnabled);
     config.setBool("player.live_subtitles", this->liveSubtitles);
 #ifdef NXKIT_WITH_MPV
@@ -2351,28 +2461,63 @@ void PlayerPage::stopLiveSubtitles() {
 void PlayerPage::showSettingsMenu() {
     // Speed, aspect, tracks, loop and the sleep timer live behind one key:
     // each entry opens its own dropdown, prefixed with the value in use.
+    // 看电视时菜单只留用得上的：一个台就是一条流，倍速、清晰度、字幕、循环
+    // 都是看点播才有的事，留着只是让人多翻几屏。
+    const bool isLive = this->liveChannelSwitch != nullptr;
     std::vector<std::string> options;
     std::vector<int> targets;
-    options.push_back(brls::getStr("cloud/player/speed_current",
-                                   speedText(this->playbackSpeed)));
-    targets.push_back(0);
+    // 直播时最常动的是线路，放在第一项，不必翻过倍速和画面比例。
+    if (!this->liveLines.empty()) {
+        options.push_back(brls::getStr(
+            "cloud/player/line_current", (int)this->liveLineIndex + 1,
+            (int)this->liveLines.size()));
+        targets.push_back(10);
+    }
+    if (!isLive) {
+        options.push_back(brls::getStr("cloud/player/speed_current",
+                                       speedText(this->playbackSpeed)));
+        targets.push_back(0);
+    }
     if (!this->isAudio) {
         options.push_back(brls::getStr(
             "cloud/player/aspect_current",
             aspectLabel(kAspects[this->aspectIndex])));
         targets.push_back(1);
-        options.push_back("cloud/player/quality"_i18n);
-        targets.push_back(2);
-        options.push_back("cloud/player/track"_i18n);
-        targets.push_back(3);
+        if (!isLive) {
+            options.push_back("cloud/player/quality"_i18n);
+            targets.push_back(2);
+            options.push_back("cloud/player/track"_i18n);
+            targets.push_back(3);
+        }
         options.push_back(this->liveSubtitles
                              ? "cloud/player/live_sub_on"_i18n
                              : "cloud/player/live_sub_off"_i18n);
         targets.push_back(6);
+        if (!isLive) {
+            options.push_back(brls::getStr(
+                "cloud/player/sub_adjust", this->subText()));
+            targets.push_back(9);
+        }
     }
-    options.push_back(
-        brls::getStr("cloud/player/loop_current", this->loopLabel()));
-    targets.push_back(4);
+    // 响度归一与均衡器：音乐页是主场景，视频页也保留入口（配乐/对白更顺）。
+    options.push_back(brls::getStr(
+        "cloud/player/loudnorm_current",
+        loudnormLabel(this->loudnormIndex)));
+    targets.push_back(7);
+    {
+        const int eqIndex = eqPresetIndex(this->eqGains);
+        std::string label = eqIndex >= 0
+                                ? brls::getStr(kEqPresets[eqIndex].key)
+                                : brls::getStr("cloud/player/eq_custom");
+        options.push_back(
+            brls::getStr("cloud/player/eq_current", label));
+    }
+    targets.push_back(8);
+    if (!isLive) {
+        options.push_back(
+            brls::getStr("cloud/player/loop_current", this->loopLabel()));
+        targets.push_back(4);
+    }
     options.push_back(this->sleepMinutes > 0
                           ? brls::getStr("cloud/player/sleep_active",
                                          this->sleepMinutes)
@@ -2410,11 +2555,217 @@ void PlayerPage::showSettingsMenu() {
                 case 6:
                     this->toggleLiveSubtitles();
                     break;
+                case 7:
+                    this->showLoudnormMenu();
+                    break;
+                case 8:
+                    this->showEqMenu();
+                    break;
+                case 9:
+                    this->showSubAdjustMenu();
+                    break;
+                case 10:
+                    this->showLineMenu();
+                    break;
                 default:
                     break;
             }
         });
     brls::Application::pushActivity(new brls::Activity(dropdown));
+}
+
+/// 字幕菜单条目文案：延迟 + 字号（正负号照实显示，如 "-0.5s · 55pt"）。
+std::string PlayerPage::subText() const {
+    char delay[32];
+    snprintf(delay, sizeof(delay), "%.1fs", this->subDelay);
+    return std::string(delay) + " · " + std::to_string(this->subFontSize) + "pt";
+}
+
+/// 字幕微调菜单：一级选「延迟」或「字号」，二级给 ± 步进。
+void PlayerPage::showSubAdjustMenu() {
+    std::vector<std::string> options = {
+        brls::getStr("cloud/player/sub_delay"),
+        brls::getStr("cloud/player/sub_size"),
+    };
+    auto choice = std::make_shared<int>(-1);
+    brls::Dropdown* dropdown = new brls::Dropdown(
+        "cloud/player/sub_adjust"_i18n, options,
+        [choice](int selected) { *choice = selected; }, 0,
+        [this, choice](int) {
+            if (*choice == 0)
+                this->showSubDelayMenu();
+            else if (*choice == 1)
+                this->showSubSizeMenu();
+        });
+    brls::Application::pushActivity(new brls::Activity(dropdown));
+}
+
+void PlayerPage::showSubDelayMenu() {
+    std::vector<std::string> items;
+    // -1.0s 到 +1.0s、0.1s 一档，0 放中间。
+    for (int i = -10; i <= 10; i++) {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "%.1fs", i / 10.0);
+        items.push_back(buf);
+    }
+    int current = 0;
+    for (int i = -10; i <= 10; i++) {
+        if (std::fabs(i / 10.0 - this->subDelay) < 1e-6) {
+            current = i + 10;
+            break;
+        }
+    }
+    auto choice = std::make_shared<int>(-1);
+    brls::Dropdown* dropdown = new brls::Dropdown(
+        "cloud/player/sub_delay"_i18n, items,
+        [choice](int selected) { *choice = selected; }, current,
+        [this, choice](int) {
+            if (*choice < 0) return;
+            this->subDelay = (*choice - 10) / 10.0;
+            this->applySubDelay();
+            this->storePlaybackSettings();
+            this->showPlayerMessage(brls::getStr(
+                "cloud/player/sub_delay_set", this->subText()));
+        });
+    brls::Application::pushActivity(new brls::Activity(dropdown));
+}
+
+void PlayerPage::showSubSizeMenu() {
+    std::vector<std::string> items;
+    // 20pt 到 80pt、5pt 一档。
+    for (int i = 20; i <= 80; i += 5)
+        items.push_back(std::to_string(i) + "pt");
+    int current = (this->subFontSize - 20) / 5;
+    if (current < 0) current = 0;
+    auto choice = std::make_shared<int>(-1);
+    brls::Dropdown* dropdown = new brls::Dropdown(
+        "cloud/player/sub_size"_i18n, items,
+        [choice](int selected) { *choice = selected; }, current,
+        [this, choice](int) {
+            if (*choice < 0) return;
+            this->subFontSize = 20 + *choice * 5;
+            this->applySubSize();
+            this->storePlaybackSettings();
+            this->showPlayerMessage(brls::getStr(
+                "cloud/player/sub_size_set", std::to_string(this->subFontSize) + "pt"));
+        });
+    brls::Application::pushActivity(new brls::Activity(dropdown));
+}
+
+void PlayerPage::applySubDelay() {
+#ifdef NXKIT_WITH_MPV
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%.1f", this->subDelay);
+    nxkit::MPVCore::instance().command_async("set", "sub-delay", buf);
+#endif
+}
+
+void PlayerPage::applySubSize() {
+#ifdef NXKIT_WITH_MPV
+    nxkit::MPVCore::instance().command_async(
+        "set", "sub-font-size", std::to_string(this->subFontSize));
+#endif
+}
+
+/// PLUS: 弹出键盘输入片名，搜索 OpenSubtitles，结果列进下拉框。
+void PlayerPage::showSubSearchMenu() {
+    const std::string hint =
+        this->file.name.empty() ? std::string() : stemOf(this->file.name);
+    brls::Application::getImeManager()->openForText(
+        [this, alive = this->alive](std::string typed) {
+            if (!*alive) return;
+            if (typed.empty()) {
+                this->showPlayerMessage("cloud/player/sub_search_cancel"_i18n);
+                return;
+            }
+            this->showPlayerMessage("cloud/player/sub_search_searching"_i18n);
+            this->runSubSearch(typed);
+        },
+        brls::getStr("cloud/player/sub_search_query"), "", 128, hint);
+}
+
+void PlayerPage::runSubSearch(const std::string& query) {
+    const std::string fileId = this->file.id;
+    searchOnlineSubtitles(
+        query, "zho",
+        [this, alive = this->alive, fileId](const std::vector<OnlineSubtitle>&
+                                                hits,
+                                            const std::string& error) {
+            if (!*alive) return;
+            if (this->file.id != fileId) return;
+            if (!error.empty()) {
+                this->showPlayerMessage(error);
+                return;
+            }
+            if (hits.empty()) {
+                this->showPlayerMessage("cloud/player/sub_search_empty"_i18n);
+                return;
+            }
+            std::vector<std::string> names;
+            names.reserve(hits.size());
+            for (const auto& hit : hits)
+                names.push_back(hit.title.empty() ? hit.url : hit.title);
+            auto choice = std::make_shared<int>(-1);
+            brls::Dropdown* dropdown = new brls::Dropdown(
+                "cloud/player/sub_search_results"_i18n, names,
+                [choice](int selected) { *choice = selected; }, 0,
+                [this, alive = this->alive, fileId, hits, choice](int) {
+                    if (*choice < 0 || *choice >= (int)hits.size()) return;
+                    const OnlineSubtitle hit = hits[(size_t)*choice];
+                    this->showPlayerMessage(
+                        "cloud/player/sub_search_download"_i18n);
+                    cpr::async([this, alive, fileId, hit] {
+                        const std::string path = downloadOnlineSubtitle(hit);
+                        brls::sync([this, alive, fileId, path] {
+                            if (!*alive) return;
+                            if (this->file.id != fileId) return;
+                            if (path.empty()) {
+                                this->showPlayerMessage(
+                                    "cloud/player/sub_search_failed"_i18n);
+                                return;
+                            }
+                            this->loadSubSearchResult(path);
+                        });
+                    });
+                });
+            brls::Application::pushActivity(new brls::Activity(dropdown));
+        });
+}
+
+/// 下载完成：把在线字幕挂到当前文件上（与本地外挂字幕同一入口）。
+void PlayerPage::loadSubSearchResult(const std::string& path) {
+    // selectSubtitle() 走 provider->downloadInfo()，在线字幕的地址已经是
+    // 本地路径，直接挂上即可，不经过 provider。
+    DriveFile file;
+    file.id = path;
+    file.name = "Online.srt";
+    file.isDir = false;
+    this->subtitles.clear();
+    this->subtitles.push_back(std::move(file));
+    this->subtitlesEnabled = true;
+    this->storePlaybackSettings();
+    auto& mpv = nxkit::MPVCore::instance();
+    if (mpv.isStopped()) {
+        this->pendingSubtitlePath = path;
+        this->showPlayerMessage("cloud/player/subtitle_loaded"_i18n +
+                                " Online.srt");
+        return;
+    }
+    const int64_t before = mpv.getInt("track-list/count");
+    mpv.command_async("sub-add", path, "select");
+    mpv.command_async("set", "sub-visibility", "yes");
+    this->showOsd();
+    brls::delay(1500, [this, alive = this->alive, before] {
+        if (!*alive) return;
+        auto& mpvNow = nxkit::MPVCore::instance();
+        int64_t tracks = mpvNow.getInt("track-list/count");
+        logDebug("player: subtitle tracks=" + std::to_string(tracks) +
+                 " before=" + std::to_string(before));
+        this->showPlayerMessage(tracks > before
+                                    ? "cloud/player/subtitle_loaded"_i18n +
+                                          " Online.srt"
+                                    : "cloud/player/subtitle_failed"_i18n);
+    });
 }
 
 void PlayerPage::showSleepTimerMenu() {
@@ -2505,6 +2856,68 @@ void PlayerPage::setLiveLines(std::vector<std::string> lines, size_t index) {
     this->liveLineIndex = index < this->liveLines.size() ? index : 0;
 }
 
+void PlayerPage::setLiveChannels(std::function<void(int)> onSwitch) {
+    this->liveChannelSwitch = std::move(onSwitch);
+    // 看电视时这两块都归上层：台名和台标由状态栏画（就在同一个位置，两块同时
+    // 显示会重叠成一团），直播也没有时长可拖，进度条是纯占位。
+    if (this->osdName) this->osdName->setVisibility(brls::Visibility::GONE);
+    if (this->seekBar) this->seekBar->setVisibility(brls::Visibility::GONE);
+    if (this->elapsedLabel)
+        this->elapsedLabel->setVisibility(brls::Visibility::GONE);
+    if (this->durationLabel)
+        this->durationLabel->setVisibility(brls::Visibility::GONE);
+}
+
+void PlayerPage::setLiveChannelList(std::function<void()> onOpen) {
+    this->liveChannelList = std::move(onOpen);
+}
+
+/// 上层的浮层挂成本页最后一个子视图：Box::draw 按加入顺序画，所以它一定压在
+/// 画面之上。非聚焦容器，里面的行自己拿焦点。
+void PlayerPage::setChromeLayer(brls::View* view) {
+    if (!view) return;
+    this->addView(view);
+}
+
+/// Name of the channel the page currently shows (its playlist entry).
+std::string PlayerPage::fileName() const {
+    if (this->playlistIndex < this->playlist.size())
+        return this->playlist[this->playlistIndex].name;
+    return std::string();
+}
+
+/// Starts a different url on the same page: used by the TV page's L / R
+/// channel switching, where pushing a new page would flash.
+void PlayerPage::playChannelUrl(const std::string& name, const std::string& url) {
+    DriveFile file;
+    file.id = url;
+    file.name = name;
+    file.providerId = "push";
+    file.provider = "LAN";
+    this->playlist.assign(1, file);
+    this->playlistIndex = 0;
+    this->file = file;
+    this->updateEpisodeInfo();
+    this->statusOverride = false;
+    this->playbackEnded = false;
+    if (this->titleLabel) this->titleLabel->setText(name);
+    if (this->osdName) this->osdName->setText(name);
+    this->startUrl(url, "");
+}
+
+/// L / R in TV mode: next / previous channel, wrapping at both ends. The
+/// probe-and-pick sheet only appears for multi-line channels, which is what
+/// 电视家 does as well.
+void PlayerPage::switchLiveChannel(int step) {
+    if (!this->liveChannelSwitch) {
+        this->seekBy(step > 0 ? 10 : -10);
+        return;
+    }
+    this->liveChannelSwitch(step);
+    this->showPlayerMessage(step > 0 ? "cloud/tv/channel_next"_i18n
+                                     : "cloud/tv/channel_prev"_i18n);
+}
+
 void PlayerPage::startUrl(const std::string& url, const std::string& headers) {
 #ifdef NXKIT_WITH_MPV
     logDebug("player: startUrl '" + this->file.name + "' hdr=" +
@@ -2512,14 +2925,15 @@ void PlayerPage::startUrl(const std::string& url, const std::string& headers) {
              " m3u8=" + (url.find(".m3u8") != std::string::npos ? "1" : "0"));
     this->lastUrl = url;
     this->lastHeaders = headers;
-    this->triedSoftwareDec = false;
     this->loggedHwdec.clear();
     this->loadedOnce = false;
     this->probedUrl = false;
     this->triedHttpFallback = false;
+    TraceLog::instance().add("player: startUrl -> startMpvStream");
     // Stops and resets mpv (so a previous file's headers cannot leak), then
     // applies the provider headers and starts the url.
     startMpvStream(url, headers);
+    TraceLog::instance().add("player: startMpvStream done");
     // Captions follow every stream (re)load: a quality switch or software
     // fallback restarts the tap on the new url.
     if (this->liveSubtitles && !this->isAudio) this->startLiveSubtitles();
@@ -2661,24 +3075,6 @@ void PlayerPage::carryResumeForReload() {
 #endif
 }
 
-void PlayerPage::retryWithSoftwareDec() {
-#ifdef NXKIT_WITH_MPV
-    if (this->triedSoftwareDec || !this->loadedOnce || this->lastUrl.empty())
-        return;
-    this->triedSoftwareDec = true;
-    logDebug("player: retrying with software decoding");
-    TraceLog::instance().add("player: retry software decode");
-    // A decode degradation is the last thing before a black screen, so keep
-    // the ring on the card while the app is still alive.
-    TraceLog::instance().flush("degrade");
-    auto& mpv = nxkit::MPVCore::instance();
-    this->carryResumeForReload();
-    mpv.stop();
-    mpv.command_async("set", "hwdec", "no");
-    mpv.setUrl(this->lastUrl);
-#endif
-}
-
 void PlayerPage::retryWithCopyBack() {
 #ifdef NXKIT_WITH_MPV
     if (this->triedCopyBack || this->lastUrl.empty()) return;
@@ -2686,25 +3082,15 @@ void PlayerPage::retryWithCopyBack() {
     // mpv silently drops to software decoding when the direct Tegra decoder
     // rejects a stream (4K HEVC does here). Copy-back uses the same hardware
     // decoder plus one frame copy, which beats CPU decoding by a wide margin.
-    ErrorLog::instance().write("player: nvtegra unavailable, retry copy-back");
-    TraceLog::instance().add("player: retry copy-back decode");
+    ErrorLog::instance().write("player: hardware decode failed, retry");
+    TraceLog::instance().add("player: retry decode");
     ErrorLog::instance().write("player: heap " + heapText());
-    gDirectRejected = true;
-    nxkit::MPVCore::PLAYER_HWDEC_METHOD = "nvtegra-copy";
     auto& mpv = nxkit::MPVCore::instance();
-    // 4K 的码率很高（实测 50Mbps 的片源每秒 6MB 多），10MiB 的缓冲只有一秒多，
-    // 局域网稍有抖动就会让 demuxer 读到半截包 —— mpv.log 里的
-    // "Skipping invalid undecodable NALU" 就是这么来的，而它又触发 ffmpeg 重建
-    // 解码器，重建之后的旧帧带着上一代硬件状态继续跑，正是崩溃的入口。
-    // 所以 4K 把缓冲加深到 32MiB，让 demuxer 永远喂得出完整的包。
-    mpv.command_async("set", "demuxer-max-bytes", "32MiB");
-    mpv.command_async("set", "demuxer-max-back-bytes", "8MiB");
-    // 解码线程数从 4 降到 2：4K copy-back 的每一路都要一份帧缓冲，线程越多
-    // 同时占着的 nvtegra 表面越多，重建解码器时踩到的旧状态也越多。
-    mpv.command_async("set", "vd-lavc-threads", "2");
     this->carryResumeForReload();
     mpv.stop();
-    mpv.command_async("set", "hwdec", "nvtegra-copy");
+    // 缓冲深度和解码线程数在起播时已经下发过（stop/setUrl 不会清掉运行时
+    // 选项），这里只需要重新起一遍解码器并带上续播位置。
+    mpv.command_async("set", "hwdec", nxkit::kHwdecMethod);
     mpv.setUrl(this->lastUrl);
 #endif
 }
@@ -2757,6 +3143,11 @@ void PlayerPage::onMpvEvent(int event) {
             if (this->playbackSpeed != 1.0) mpv.setSpeed(this->playbackSpeed);
             // Aspect override is also lost on reset(); restore the user's pick.
             if (this->aspectIndex != 0) this->applyAspect(this->aspectIndex, false);
+            // 音频滤镜（响度归一 / 均衡器）同样在 reset 后丢失，起播时重新下发。
+            mpv.applyAudioFilter();
+            // 字幕延迟 / 字号在 reset 后同样会丢，起播时补回。
+            this->applySubDelay();
+            this->applySubSize();
             // Attach the subtitle that was picked before the file was ready.
             if (!this->pendingSubtitlePath.empty()) {
                 std::string path = this->pendingSubtitlePath;
@@ -2928,7 +3319,7 @@ void PlayerPage::onMpvEvent(int event) {
                     });
                 });
             }
-            this->retryWithSoftwareDec();
+            this->retryWithCopyBack();
             break;
         case MpvEventEnum::END_OF_FILE:
             TraceLog::instance().add("player: end of file");
@@ -3146,9 +3537,7 @@ void PlayerPage::publishPerfStats() {
     // Any hardware decoder is preferable to decoding a 4K stream on the CPU:
     // retry once with copy-back, and log the heap because a rejected decoder is
     // usually the frame pool not fitting rather than an unsupported codec.
-    if (stats.hwdec == "SW" && !this->triedCopyBack &&
-        nxkit::MPVCore::HARDWARE_DEC &&
-        nxkit::MPVCore::PLAYER_HWDEC_METHOD != "no") {
+    if (stats.hwdec == "SW" && !this->triedCopyBack) {
         this->retryWithCopyBack();
         cloud::clearPlayerPerfStats();
         return;
@@ -3166,14 +3555,21 @@ void PlayerPage::publishPerfStats() {
         this->lastPerfTrace = now;
         canaryCheck(mpv.getDouble("playback-time"));
         const std::string heap = heapText();
-        char line[240];
+        // dfd / disp / fps / app 用来区分三种「跟不上」：dfd 涨 = 解码器；
+        // drop 涨而 dfd 不涨 = 显示/渲染这一侧；app（主循环每秒帧数）低于
+        // 片源帧率 = 整个 UI 循环都跑不动，60fps 片源首先受害。
+        char line[300];
         snprintf(line, sizeof(line),
-                 "perf: cache=%.1fs spd=%lldKB/s drop=%lld paused=%d %dx%d %s",
+                 "perf: cache=%.1fs spd=%lldKB/s drop=%lld dfd=%lld "
+                 "disp=%.1f fps=%.1f app=%zu paused=%d %dx%d %s",
                  mpv.getDouble("demuxer-cache-duration"),
                  (long long)(mpv.getInt("cache-speed") / 1024),
                  (long long)mpv.getInt("frame-drop-count"),
-                 (int)mpv.getInt("paused-for-cache"), stats.width, stats.height,
-                 heap.c_str());
+                 (long long)mpv.getInt("decoder-frame-drop-count"),
+                 mpv.getDouble("display-fps"), stats.fps,
+                 brls::Application::getFPS(),
+                 (int)mpv.getInt("paused-for-cache"), stats.width,
+                 stats.height, heap.c_str());
         TraceLog::instance().add(line);
     }
 #endif
@@ -3423,8 +3819,11 @@ void PlayerPage::showPlayerMessage(const std::string& text) {
         return;
     }
     if (!this->hintLabel) return;
-    const std::string hint =
-        this->showKeyHint ? "cloud/player/hint_video"_i18n : std::string();
+    const std::string hint = this->showKeyHint
+                                 ? (this->liveChannelSwitch
+                                        ? "cloud/tv/hint"_i18n
+                                        : "cloud/player/hint_video"_i18n)
+                                 : std::string();
     this->hintLabel->setText(text);
     this->showOsd();
     brls::delay(3000, [this, alive = this->alive, hint, token] {
@@ -3548,6 +3947,58 @@ void PlayerPage::showAspectMenu() {
             this->applyAspect(selected, true);
         },
         this->aspectIndex);
+    brls::Application::pushActivity(new brls::Activity(dropdown));
+#endif
+}
+
+void PlayerPage::showLoudnormMenu() {
+#ifdef NXKIT_WITH_MPV
+    std::vector<std::string> items;
+    for (int i = 0; i < kLoudnormCount; i++)
+        items.push_back(loudnormLabel(i));
+
+    brls::Dropdown* dropdown = new brls::Dropdown(
+        "cloud/player/loudnorm"_i18n, items,
+        [this, alive = this->alive](int selected) {
+            if (!*alive) return;
+            if (selected < 0 || selected >= kLoudnormCount) return;
+            this->loudnormIndex = selected;
+            // mpv 只在解码器启动时读 audio-filter，改完要重启当前解码器，
+            // 否则要等下一部片才生效。
+            nxkit::MPVCore::LOUDNORM_NORM =
+                selected > 0 ? kLoudnormValues[selected] : std::string();
+            nxkit::MPVCore::instance().applyAudioFilter();
+            this->storePlaybackSettings();
+            this->showPlayerMessage(loudnormLabel(selected));
+            this->showOsd();
+        },
+        this->loudnormIndex);
+    brls::Application::pushActivity(new brls::Activity(dropdown));
+#endif
+}
+
+void PlayerPage::showEqMenu() {
+#ifdef NXKIT_WITH_MPV
+    std::vector<std::string> items;
+    for (int i = 0; i < kEqPresetCount; i++)
+        items.push_back(brls::getStr(kEqPresets[i].key));
+
+    const int current = eqPresetIndex(this->eqGains);
+    brls::Dropdown* dropdown = new brls::Dropdown(
+        "cloud/player/eq"_i18n, items,
+        [this, alive = this->alive](int selected) {
+            if (!*alive) return;
+            if (selected < 0 || selected >= kEqPresetCount) return;
+            this->eqGains.assign(kEqPresets[selected].gains,
+                                 kEqPresets[selected].gains + 8);
+            // 与响度归一同一套下发路径：mpv 起播时才读 audio-filter。
+            nxkit::MPVCore::EQ_GAINS = this->eqGains;
+            nxkit::MPVCore::instance().applyAudioFilter();
+            this->storePlaybackSettings();
+            this->showPlayerMessage(brls::getStr(kEqPresets[selected].key));
+            this->showOsd();
+        },
+        current >= 0 ? current : 0);
     brls::Application::pushActivity(new brls::Activity(dropdown));
 #endif
 }
@@ -4019,6 +4470,9 @@ void PlayerPage::draw(NVGcontext* vg, float x, float y, float width,
 #ifdef NXKIT_WITH_MPV
     if (!this->isAudio) {
         auto& mpv = nxkit::MPVCore::instance();
+        // 视频页自己是透明的（底色不透明就会盖住 blit），起播前那一瞬间露出来
+        // 的是主题的浅色底 —— 先清黑，加载期才是黑的。
+        mpv.clearBlack();
         // Layout coordinates are content (dp) units: hand the whole content
         // area over, not the framebuffer size. Docked mode runs at a 1.5 scale
         // factor, and mixing pixels in here stretched the video quad past the

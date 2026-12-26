@@ -517,7 +517,11 @@ bool Application::setInputType(InputType type)
     if (type == InputType::GAMEPAD)
     {
         Application::setDrawCoursor(false);
-        Application::currentFocus->onFocusGained();
+        // currentFocus 可能是空的：clearFocus() 之后、下一个 View 接管之前，
+        // 或者这一帧焦点所在的 View 刚被移除。无条件解引用会读地址 0 ——
+        // 于是「按一下十字键」就把整个 app 带走了。
+        if (Application::currentFocus)
+            Application::currentFocus->onFocusGained();
     }
 
     return true;
@@ -766,6 +770,11 @@ void Application::setLimitedFPS(size_t fps)
 void Application::notify(std::string text)
 {
     // To be implemented
+}
+
+void Application::clearFocus()
+{
+    Application::currentFocus = nullptr;
 }
 
 void Application::giveFocus(View* view)

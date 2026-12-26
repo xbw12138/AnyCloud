@@ -27,6 +27,13 @@ public:
     /// 有图时被图片盖住，只在图片透明处露出。
     void setFillColor(NVGcolor color);
 
+    /// contain：整张图缩放到框内完整显示（台标这类透明底图形用），
+    /// 默认的 cover 是放大裁剪填满（封面用）。
+    void setContain(bool contain) {
+        this->contain = contain;
+        this->invalidate();
+    }
+
     /// 解码 `bytes` 并换掉当前纹理；失败返回 false（保留原图）。
     bool setImageData(const std::string& bytes);
 
@@ -35,6 +42,7 @@ public:
 
 private:
     int texture = 0;
+    bool contain = false;
     NVGcolor fillColor = nvgRGBA(0, 0, 0, 0);
     float radiusTL = 0;
     float radiusTR = 0;

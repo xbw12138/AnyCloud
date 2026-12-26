@@ -35,6 +35,11 @@ struct GLShader {
 
 namespace nxkit {
 
+/// 唯一的解码方式：硬件解码 + 一帧拷贝回内存。这台机器建不出直出（nvtegra）
+/// 设备，失败重建会把 4K 的解码线程带崩；纯 CPU 解码又扛不住 4K，两者都不再
+/// 提供选项，只保留这一条路。
+inline constexpr const char* kHwdecMethod = "nvtegra-copy";
+
 enum class MpvEventEnum {
     MPV_LOADED,
     MPV_RESUME,
@@ -91,6 +96,11 @@ public:
     void setHttpHeaders(const std::string& headers);
 
     void setVolume(int64_t value);
+    /// Applies the audio filter chain built from the static settings below.
+    /// Must be called before setUrl(); mpv only reads `audio-filter` when the
+    /// decoder starts, so every stream start has to apply the current choice
+    /// again (same reason as hwdec in startMpvStream).
+    void applyAudioFilter();
     void resume();
     void pause();
     void stop();
@@ -102,6 +112,13 @@ public:
 
     /// Blits the video into the given rect (content coordinates).
     void draw(brls::Rect rect, float alpha = 1.0);
+    /// Clears the default framebuffer to black. A video page hosts the picture
+    /// through a raw GL blit while NanoVG only lands at the end of the frame,
+    /// so anything the page paints as its background would cover the video —
+    /// the page therefore stays transparent and clears to black itself. Without
+    /// this the seconds before the first decoded frame show the theme's light
+    /// background instead of black.
+    void clearBlack();
 
     mpv_render_context* getContext();
     mpv_handle* getHandle();
@@ -136,15 +153,21 @@ public:
     int mpv_error_code = 0;
     std::string filepath;
 
-    // 低画质解码，剔除解码过程中的部分步骤，可以用来节省cpu
-    inline static bool LOW_QUALITY = false;
     // 视频内存缓存大小（MB），0 表示关闭缓存
     inline static int INMEMORY_CACHE = 0;
     inline static bool TERMINAL = false;
-    inline static bool HARDWARE_DEC = false;
-    inline static std::string PLAYER_HWDEC_METHOD = "auto";
     inline static bool AUTO_PLAY = true;
     inline static int VIDEO_VOLUME = 100;
+    // 音频滤镜链（响度归一 / 均衡器），由设置页写入，每次起播时下发。
+    inline static std::vector<int> EQ_GAINS = {0, 0, 0, 0, 0, 0, 0, 0};
+    // firequalizer 的频点（Hz）与条数，改这里即可换预设曲线。
+    inline static const int EQ_BANDS[] = {32, 64, 125, 250, 500, 1000, 2000,
+                                          4000};
+    inline static const int EQ_BAND_COUNT = 8;
+    // loudnorm 目标响度（LUFS），空串表示关闭响度归一。
+    inline static std::string LOUDNORM_NORM = "";
+    /// 按 EQ_GAINS / LOUDNORM_NORM 拼出 mpv `audio-filter` 的值。
+    static std::string buildAudioFilter();
 
     /// Optional sink for mpv's own error messages (decoder / demuxer / network
     /// failures) and for fatal END_FILE errors. Runs on mpv's event thread.

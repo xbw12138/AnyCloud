@@ -146,6 +146,16 @@ class Application
      */
     static void giveFocus(View* view);
 
+    /**
+     * Drops the focus without giving it to another view.
+     *
+     * Needed before a container frees the view that holds it: giveFocus() calls
+     * onFocusLost() on the old focus unconditionally, and giveFocus(nullptr) is
+     * a no-op, so a freed focus stays as currentFocus and the next input or
+     * focus change walks a dangling vtable.
+     */
+    static void clearFocus();
+
     inline static Style getStyle()
     {
         return brls::getStyle();

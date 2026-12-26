@@ -52,8 +52,19 @@ void TraceLog::add(const std::string& event) {
     line += ' ';
     line += event;
     if (line.size() > 480) line.resize(480);
-    this->lines.push_back(std::move(line));
+    this->lines.push_back(line);
     while (this->lines.size() > kMaxLines) this->lines.pop_front();
+
+    // Write through. A native crash never reaches flush(), so everything the
+    // ring held dies with the process and the crash report is all that is
+    // left — and its stack is full of slots reused by earlier, deeper calls.
+    // Appending as we go leaves the last few steps on the card.
+    nxkit::ensureDataDirectory();
+    FILE* file = fopen(tracePath().c_str(), "ab");
+    if (!file) return;
+    fwrite(line.data(), 1, line.size(), file);
+    fputc('\n', file);
+    fclose(file);
 }
 
 void TraceLog::flush(const std::string& reason) {

@@ -7,6 +7,7 @@
 #include <borealis.hpp>
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -59,6 +60,32 @@ public:
     /// a load failure the player walks on through `lines` from `index` instead
     /// of stopping on the first broken line.
     void setLiveLines(std::vector<std::string> lines, size_t index = 0);
+    /// Shows a short status line while the page loads a stream; public so the
+    /// TV page can mark the "probing mirrors" state during a channel switch.
+    void setStatus(const std::string& text);
+    /// TV mode: L / R switch the channel, wrapping at both ends. `step` is -1
+    /// or +1; `onSwitch` starts the new channel from the TV page.
+    void setLiveChannels(std::function<void(int)> onSwitch);
+    /// TV mode: Y opens the channel list on top of the player instead of the
+    /// (single entry) playlist, so a channel can be jumped to without leaving
+    /// the picture.
+    void setLiveChannelList(std::function<void()> onOpen);
+    /// 手动换线路之后回调，参数是新线路的下标。看电视页拿它把这个台「播通的
+    /// 线路」记进 config，下次打开就直接用它。
+    std::function<void(size_t)> onLiveLinePicked;
+    /// The layer an upper page paints over the picture (status bar, channel
+    /// panel, …). It joins this page's view tree as its last child, so it is
+    /// always drawn above the video — a separately pushed activity would need
+    /// isTranslucent() to show the picture through at all.
+    void setChromeLayer(brls::View* view);
+    void switchLiveChannel(int step);
+    /// Name of the channel the page currently shows.
+    std::string fileName() const;
+    /// Url the page is streaming right now (empty before the first load).
+    std::string playingUrl() const { return this->lastUrl; }
+    /// Starts a different channel on this page (TV L / R): replaces the
+    /// single-entry playlist and restarts the stream, no new page is pushed.
+    void playChannelUrl(const std::string& name, const std::string& url);
 
 
 private:
@@ -92,6 +119,9 @@ private:
     void setLoopMode(LoopMode mode);
     /// X -> "循环": picks off / one / all directly instead of cycling.
     void showLoopMenu();
+    /// X -> "线路": a live channel lists its mirrors; picking one restarts the
+    /// stream on it right away instead of waiting for the player's own fallback.
+    void showLineMenu();
     std::string loopLabel() const;
     /// Audio: ↑ / ↓ move the D-pad cursor through the queue, A starts it.
     void moveSelection(int delta);
@@ -130,9 +160,6 @@ private:
     /// Asks the store (iTunes Search) for the album, year and cover, filling
     /// whatever the local tags did not carry.
     void fetchStoreMeta();
-    /// Shows a short status line ("正在加载…", an error) instead of the
-    /// resolution/paused meta text. An empty string restores the meta text.
-    void setStatus(const std::string& text);
     /// Keeps the meta line under the player's control (loading / error).
     bool statusOverride = false;
     /// Reveals the video OSD and schedules it to fade out after a few seconds.
@@ -161,6 +188,25 @@ private:
     /// stretch).
     void showAspectMenu();
     void applyAspect(int index, bool notify);
+    /// X -> settings: loudness normalisation menu (off / -23 / -18 / -16 LUFS).
+    void showLoudnormMenu();
+    /// X -> settings: equalizer preset menu (flat / rock / pop / classical /
+    /// bass / vocal).
+    void showEqMenu();
+    /// X -> settings: subtitle timing / size menu (delay ±1.0s, size 20-80pt).
+    void showSubAdjustMenu();
+    void showSubDelayMenu();
+    void showSubSizeMenu();
+    void applySubDelay();
+    void applySubSize();
+    /// PLUS -> "搜索在线字幕": asks for a name, searches OpenSubtitles and
+    /// loads the picked hit as a local subtitle file.
+    void showSubSearchMenu();
+    void runSubSearch(const std::string& query);
+    /// 下载完成后把在线字幕挂到当前文件（复用外挂字幕入口）。
+    void loadSubSearchResult(const std::string& path);
+    /// 字幕微调菜单条目上的当前值文案（"-0.5s · 55pt"）。
+    std::string subText() const;
     /// Looks for subtitle files next to the current video and auto-loads the
     /// one whose name matches the video.
     void requestSubtitles();
@@ -197,9 +243,8 @@ private:
     /// Activates one of the embedded tracks by its mpv id (-1 disables).
     void selectEmbeddedSubtitle(int64_t trackId);
     void selectAudioTrack(int64_t trackId);
-    void retryWithSoftwareDec();
-    /// Retries the current url with the copy-back hwdec after mpv fell back to
-    /// software decoding of the direct Tegra decoder.
+    /// 解码失败后的最后一次重试：用硬件拷贝重新起播，并把 4K 更需要的缓冲
+    /// 深度和解码线程数下发下去。
     void retryWithCopyBack();
     /// 重新 setUrl 之前把续播位置带上，避免重载后从头播放。
     void carryResumeForReload();
@@ -230,6 +275,14 @@ private:
     double playbackSpeed = 1.0;
     /// Aspect ratio picked in the X settings menu; 0 keeps the video's ratio.
     int aspectIndex = 0;
+    /// 响度归一档位（kLoudnormValues 的下标）；0 表示关闭。
+    int loudnormIndex = 0;
+    /// 均衡器 8 个频点增益（dB），全 0 为平直；菜单里按下标选中预设。
+    std::vector<int> eqGains = {0, 0, 0, 0, 0, 0, 0, 0};
+    /// 字幕时间偏移（秒，正为延后），-1.0 到 +1.0、0.1 一档。
+    double subDelay = 0.0;
+    /// 字幕字号（pt），20 到 80、5 一档。
+    int subFontSize = 45;
     /// Videos start with subtitles on; the track menu can turn them off and
     /// the choice is remembered for the next video.
     bool subtitlesEnabled = true;
@@ -281,13 +334,17 @@ private:
     /// Alternate mirrors of the opened live channel, and the one playing now.
     std::vector<std::string> liveLines;
     size_t liveLineIndex = 0;
+    /// TV channel switching callback (set by TvPage); non-null when the page
+    /// was opened from the TV grid, which makes L / R switch channels.
+    std::function<void(int)> liveChannelSwitch;
+    /// TV mode: Y opens the channel list (set by TvPage).
+    std::function<void()> liveChannelList;
     /// Throttles the periodic cache / throughput line in the trace log.
     std::chrono::steady_clock::time_point lastPerfTrace{};
     /// Alternate headers (e.g. Baidu's netdisk UA + cookie) tried once when
     /// the initial browser identity is rejected by the CDN.
     std::string fallbackHeaders;
     bool triedFallbackHeaders = false;
-    bool triedSoftwareDec = false;
     /// Set once the current file was retried with the copy-back decoder.
     bool triedCopyBack = false;
     /// Decoder reported by mpv for the current file, logged once per playback.

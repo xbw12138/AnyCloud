@@ -149,7 +149,10 @@ static const size_t kHomeMaxItems = 30;
 
 
 /// Encoded bytes of a local cover file, kept in memory so scrolling the album
-/// wall does not re-read the SD card on every cell rebind.
+/// wall does not re-read the SD card on every cell rebind. Capped like the
+/// other in-memory caches (ThumbCache / CoverCache): an uncapped map of cover
+/// bytes grows for the whole app run, and the heap only gets slower the fuller
+/// it becomes.
 const std::string& localCoverBytes(const std::string& path) {
     static std::unordered_map<std::string, std::string> cache;
     auto it = cache.find(path);
@@ -162,6 +165,7 @@ const std::string& localCoverBytes(const std::string& path) {
             bytes.append(buffer, read);
         fclose(file);
     }
+    if (cache.size() >= 24) cache.clear();
     return cache.emplace(path, std::move(bytes)).first->second;
 }
 

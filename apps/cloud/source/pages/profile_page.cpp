@@ -14,9 +14,18 @@
 #include "cloud/drive/drive_manager.hpp"
 #include "cloud/main_activity.hpp"
 #include "cloud/pages/info_page.hpp"
+#include "cloud/pages/local_file_picker.hpp"
 #include "cloud/pages/login_page.hpp"
 #include "cloud/pages/settings_page.hpp"
 #include "cloud/pages/smb_login_view.hpp"
+#include "cloud/pages/tv_page.hpp"
+#include "cloud/ui/cover_image_view.hpp"
+#include "cloud/ui/popup.hpp"
+#include "cloud/util/iptv_source.hpp"
+#include "cloud/util/logo_cache.hpp"
+#include "cloud/util/sd_share.hpp"
+#include "cloud/util/trace_log.hpp"
+#include "nxkit/config.hpp"
 #include "nxkit/http_client.hpp"
 
 #ifndef NXKIT_APP_VERSION
@@ -28,6 +37,12 @@ using namespace brls::literals;
 namespace cloud {
 
 namespace {
+
+/// The profile page that exists right now (the tab frame keeps one per tab and
+/// creates it on first visit). Something outside the page can change what the
+/// live TV card shows — the LAN share saves the playlist source from a phone —
+/// and the card is the only thing that has to hear about it.
+ProfilePage* gLiveProfile = nullptr;
 
 std::string formatBytes(uint64_t bytes) {
     char buf[64];
@@ -214,6 +229,327 @@ public:
     }
 };
 
+/// 入口卡上的电视图标：一块屏幕加个底座。NanoVG 画的 —— 内置字体没有 emoji
+/// 字形，别处画的图标也都是这么来的。
+class TvGlyphView : public brls::View {
+public:
+    void draw(NVGcontext* vg, float x, float y, float width, float height,
+              brls::Style style, brls::FrameContext* ctx) override {
+        const float screenH = height * 0.68f;
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, x, y, width, screenH, 5);
+        nvgStrokeColor(vg, nvgRGB(255, 255, 255));
+        nvgStrokeWidth(vg, 2.6f);
+        nvgLineJoin(vg, NVG_ROUND);
+        nvgStroke(vg);
+
+        nvgBeginPath(vg);
+        nvgMoveTo(vg, x + width * 0.5f, y + screenH);
+        nvgLineTo(vg, x + width * 0.5f, y + height * 0.84f);
+        nvgMoveTo(vg, x + width * 0.26f, y + height * 0.93f);
+        nvgLineTo(vg, x + width * 0.74f, y + height * 0.93f);
+        nvgStrokeColor(vg, nvgRGB(255, 255, 255));
+        nvgStrokeWidth(vg, 2.6f);
+        nvgLineCap(vg, NVG_ROUND);
+        nvgStroke(vg);
+    }
+};
+
+/// 最近看过的一块台：台标 + 台名 + 分组，A 键直接进这个台。`groupLabel` 要在
+/// 初始化列表里赋值 —— 构造体里用到它画第二行字。
+class RecentTile : public brls::Box {
+public:
+    RecentTile(const std::string& name, const std::string& logo,
+               const std::string& group, std::function<void()> callback)
+        : groupLabel(group), callback(std::move(callback)) {
+        brls::Theme theme = brls::Application::getTheme();
+
+        this->setAxis(brls::Axis::ROW);
+        this->setAlignItems(brls::AlignItems::CENTER);
+        this->setHeight(76);
+        this->setPadding(0, 14, 0, 14);
+        this->setGrow(1);
+        this->setShrink(1);
+        this->setCornerRadius(14);
+        this->setHighlightCornerRadius(14);
+        this->setBorderColor(theme["brls/accent"]);
+        this->setBorderThickness(0);
+        this->setFocusable(true);
+
+        // 台标框：取不到图就留一块同尺寸的淡底，三块瓦片才不会一高一矮。
+        brls::Box* logoBox = new brls::Box(brls::Axis::ROW);
+        logoBox->setDimensions(44, 44);
+        logoBox->setAlignItems(brls::AlignItems::CENTER);
+        logoBox->setJustifyContent(brls::JustifyContent::CENTER);
+        logoBox->setCornerRadius(10);
+        logoBox->setBackgroundColor(theme["cloud/surface_alt"]);
+        logoBox->setMarginRight(12);
+        if (!logo.empty()) {
+            CoverImageView* image = new CoverImageView();
+            image->setDimensions(40, 40);
+            // 台标是透明底的图形，裁剪填满会切掉两边，得整张缩进框里。
+            image->setContain(true);
+            const std::string cached = readCachedLogo(logo);
+            if (!cached.empty()) {
+                image->setImageData(cached);
+            } else {
+                // 台标是异步取的：卡片随时可能因为历史 / 补位变化被重建，这张
+                // 图连同它所在的瓦片会被一起释放，回调再往 image 上写就是往已
+                // 释放的内存里写（崩在几帧之后就查不出是谁了）。
+                fetchLogo(logo, [image, alive = this->alive](
+                                    const std::string& bytes) {
+                    if (!*alive) return;
+                    image->setImageData(bytes);
+                });
+            }
+            logoBox->addView(image);
+        }
+        this->addView(logoBox);
+
+        brls::Box* texts = new brls::Box(brls::Axis::COLUMN);
+        texts->setGrow(1);
+        texts->setShrink(1);
+
+        brls::Label* nameLabel = new brls::Label();
+        nameLabel->setText(name);
+        nameLabel->setFontSize(16);
+        nameLabel->setTextColor(theme["cloud/text"]);
+        nameLabel->setHeight(21);
+        nameLabel->setSingleLine(true);
+        texts->addView(nameLabel);
+
+        brls::Label* groupLine = new brls::Label();
+        groupLine->setText(groupLabel);
+        groupLine->setFontSize(13);
+        groupLine->setTextColor(theme["cloud/text_secondary"]);
+        groupLine->setHeight(17);
+        groupLine->setMarginTop(2);
+        groupLine->setSingleLine(true);
+        texts->addView(groupLine);
+
+        this->addView(texts);
+
+        this->registerAction("cloud/tv/watch"_i18n, brls::BUTTON_A,
+                             [this](brls::View*) {
+                                 if (this->callback) this->callback();
+                                 return true;
+                             });
+        this->addGestureRecognizer(new brls::TapGestureRecognizer(this));
+        this->refreshStyle();
+    }
+
+    ~RecentTile() override { *this->alive = false; }
+
+    void onFocusGained() override {
+        brls::Box::onFocusGained();
+        this->refreshStyle();
+    }
+
+    void onFocusLost() override {
+        brls::Box::onFocusLost();
+        this->refreshStyle();
+    }
+
+private:
+    void refreshStyle() {
+        brls::Theme theme = brls::Application::getTheme();
+        const bool focused = this->isFocused();
+        this->setBackgroundColor(focused ? theme["cloud/surface_alt"]
+                                         : theme["cloud/surface"]);
+        this->setBorderThickness(focused ? 2.0f : 0.0f);
+    }
+
+    std::string groupLabel;
+    std::function<void()> callback;
+    /// 被释放时置 false：台标的异步回调据此判断还能不能碰这块瓦片。
+    std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+};
+
+/// 「看电视」入口卡：图标 + 标题 + 上次看的台 + 胶囊按钮，下面一条分隔线和最近
+/// 看过的三个台。整张卡就是那一个焦点目标 —— 圈画在卡的边框上，跟右栏的
+/// 功能介绍 / 操作指南 / 关于三块瓦片一个样式。
+class TvEntryCard : public brls::Box {
+public:
+    TvEntryCard(const std::vector<TvRecentChannel>& recent,
+                std::function<void()> callback)
+        : callback(std::move(callback)) {
+        brls::Theme theme = brls::Application::getTheme();
+        const NVGcolor accent = theme["brls/accent"];
+
+        this->setAxis(brls::Axis::COLUMN);
+        this->setPadding(24, 28, 24, 28);
+        this->setCornerRadius(20);
+        this->setHighlightCornerRadius(20);
+        this->setBorderColor(accent);
+        this->setBorderThickness(0);
+        this->setFocusable(true);
+
+        // --- 入口行 ---------------------------------------------------------
+        brls::Box* header = new brls::Box(brls::Axis::ROW);
+        header->setAlignItems(brls::AlignItems::CENTER);
+
+        brls::Box* icon = new brls::Box(brls::Axis::ROW);
+        icon->setDimensions(64, 64);
+        icon->setAlignItems(brls::AlignItems::CENTER);
+        icon->setJustifyContent(brls::JustifyContent::CENTER);
+        icon->setCornerRadius(16);
+        icon->setBackgroundColor(accent);
+        icon->setMarginRight(20);
+
+        TvGlyphView* glyph = new TvGlyphView();
+        glyph->setDimensions(30, 28);
+        icon->addView(glyph);
+
+        // 红点压在图标右上角：直播的那一点红。
+        brls::Box* dot = new brls::Box(brls::Axis::ROW);
+        dot->setPositionType(brls::PositionType::ABSOLUTE);
+        dot->setPositionTop(-3);
+        dot->setPositionRight(-3);
+        dot->setDimensions(13, 13);
+        dot->setCornerRadius(7);
+        dot->setBackgroundColor(nvgRGB(255, 59, 48));
+        icon->addView(dot);
+        header->addView(icon);
+
+        brls::Box* texts = new brls::Box(brls::Axis::COLUMN);
+        texts->setGrow(1);
+        texts->setShrink(1);
+
+        brls::Label* titleLabel = new brls::Label();
+        titleLabel->setText("cloud/tv/watch"_i18n);
+        titleLabel->setFontSize(26);
+        titleLabel->setTextColor(theme["cloud/text"]);
+        titleLabel->setHeight(32);
+        titleLabel->setSingleLine(true);
+        texts->addView(titleLabel);
+
+        brls::Label* subtitle = new brls::Label();
+        subtitle->setText(recent.empty()
+                              ? brls::getStr("cloud/tv/pick_first")
+                              : brls::getStr("cloud/tv/last_watch_as",
+                                             recent.front().name));
+        subtitle->setFontSize(14);
+        subtitle->setTextColor(theme["cloud/text_secondary"]);
+        subtitle->setHeight(19);
+        subtitle->setMarginTop(4);
+        subtitle->setSingleLine(true);
+        texts->addView(subtitle);
+
+        header->addView(texts);
+
+        // 胶囊按钮：平时是淡灰底深字，聚焦才变成实心 accent。
+        this->cta = new brls::Box(brls::Axis::ROW);
+        this->cta->setAlignItems(brls::AlignItems::CENTER);
+        this->cta->setJustifyContent(brls::JustifyContent::CENTER);
+        this->cta->setHeight(40);
+        this->cta->setPadding(0, 20, 0, 20);
+        this->cta->setMarginLeft(16);
+        this->cta->setCornerRadius(20);
+        this->ctaText = new brls::Label();
+        // 按钮上写清楚按下去要干什么：没源时先要源，有源了直接进 / 接着看。
+        this->ctaText->setText(iptvSource().empty()
+                                   ? "cloud/tv/cta_source"_i18n
+                                   : (recent.empty()
+                                          ? "cloud/tv/cta_enter"_i18n
+                                          : "cloud/tv/cta_resume"_i18n));
+        this->ctaText->setFontSize(14);
+        this->ctaText->setHeight(18);
+        this->cta->addView(this->ctaText);
+        header->addView(this->cta);
+
+        this->addView(header);
+
+        // --- 最近看过的台 -----------------------------------------------------
+        if (!recent.empty()) {
+            brls::Box* divider = new brls::Box(brls::Axis::ROW);
+            divider->setHeight(1);
+            divider->setBackgroundColor(theme["cloud/border"]);
+            divider->setMarginTop(20);
+            divider->setMarginBottom(18);
+            this->addView(divider);
+
+            brls::Box* tiles = new brls::Box(brls::Axis::ROW);
+            std::vector<RecentTile*> created;
+            size_t shown = 0;
+            for (const TvRecentChannel& item : recent) {
+                if (shown == 3) break;
+                RecentTile* tile = new RecentTile(
+                    item.name, item.logo, item.group,
+                    [this, name = item.name, logo = item.logo] {
+                        if (this->openRecent) this->openRecent(name, logo);
+                    });
+                if (++shown < std::min<size_t>(3, recent.size()))
+                    tile->setMarginRight(12);
+                tiles->addView(tile);
+                created.push_back(tile);
+            }
+            this->addView(tiles);
+
+            // 瓦片跟卡片分属不同的父节点，borealis 的「父节点 children 下标
+            // 邻接」跨容器就断链，所以每一条边都显式接上。
+            for (RecentTile* tile : created)
+                tile->setCustomNavigationRoute(brls::FocusDirection::UP, this);
+            if (!created.empty())
+                this->setCustomNavigationRoute(brls::FocusDirection::DOWN,
+                                               created[0]);
+        }
+
+        this->registerAction("cloud/tv/watch"_i18n, brls::BUTTON_A,
+                             [this](brls::View*) {
+                                 if (this->callback) this->callback();
+                                 return true;
+                             });
+        this->addGestureRecognizer(new brls::TapGestureRecognizer(this));
+        this->refreshStyle();
+    }
+
+    /// 最近看过的某块瓦片被按下时交给页面的动作（设成上次看的台再进去）。
+    std::function<void(const std::string&, const std::string&)> openRecent;
+
+    void onFocusGained() override {
+        brls::Box::onFocusGained();
+        TraceLog::instance().add("card: focused");
+        this->refreshStyle();
+    }
+
+    void onFocusLost() override {
+        brls::Box::onFocusLost();
+        this->refreshStyle();
+    }
+
+private:
+    void draw(NVGcontext* vg, float x, float y, float width, float height,
+              brls::Style style, brls::FrameContext* ctx) override {
+        // 卡面自己画：borealis 默认的 highlight 是半透明一层，压在圆角卡上很脏。
+        brls::Theme theme = brls::Application::getTheme();
+        const bool focused = this->isFocused();
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, x, y, width, height, 20);
+        nvgFillColor(vg, theme["cloud/surface"]);
+        nvgFill(vg);
+        nvgStrokeColor(vg, focused ? theme["brls/accent"]
+                                   : theme["cloud/border"]);
+        nvgStrokeWidth(vg, focused ? 2.0f : 1.0f);
+        nvgStroke(vg);
+        brls::Box::draw(vg, x, y, width, height, style, ctx);
+    }
+
+    /// 聚焦时胶囊按钮变成实心 accent、字变白（spec 的 focused 态）。
+    void refreshStyle() {
+        if (!this->cta || !this->ctaText) return;
+        brls::Theme theme = brls::Application::getTheme();
+        const bool focused = this->isFocused();
+        this->cta->setBackgroundColor(
+            focused ? theme["brls/accent"] : nvgRGBA(0, 0, 0, 15));
+        this->ctaText->setTextColor(
+            focused ? nvgRGB(255, 255, 255) : theme["cloud/text"]);
+    }
+
+    brls::Box* cta = nullptr;
+    brls::Label* ctaText = nullptr;
+    std::function<void()> callback;
+};
+
 /// Flat action row: label on the left, chevron on the right.
 class ActionTile : public brls::Box {
 public:
@@ -309,6 +645,7 @@ private:
 
 ProfilePage::ProfilePage() {
     brls::Theme theme = brls::Application::getTheme();
+    gLiveProfile = this;
     this->setAxis(brls::Axis::COLUMN);
     this->setPadding(24, 48, 24, 48);
     this->setBackgroundColor(theme["cloud/bg"]);
@@ -329,8 +666,14 @@ ProfilePage::ProfilePage() {
 }
 
 ProfilePage::~ProfilePage() {
+    if (gLiveProfile == this) gLiveProfile = nullptr;
     *this->alive = false;
     brls::Application::getRunLoopEvent()->unsubscribe(this->driveSubscription);
+}
+
+void refreshLiveTvCard() {
+    TraceLog::instance().add("profile: refresh live TV card");
+    if (gLiveProfile) gLiveProfile->rebuildTvCard();
 }
 
 void ProfilePage::build() {
@@ -502,65 +845,73 @@ void ProfilePage::build() {
     settingsRow->addView(settingsTile);
     this->addView(settingsRow);
 
-    // --- Info row -----------------------------------------------------------
-    brls::Box* info = new brls::Box(brls::Axis::ROW);
-    info->setMarginTop(16);
+    // --- Live TV entry + info column ----------------------------------------
+    // 这一行是「我的」的收尾：左边半屏宽是看电视的入口卡（整节从设置页挪过来
+    // 的，它藏得太深了），右边竖着排功能介绍 / 操作指南 / 关于三个按钮。
+    //
+    // alignItems 用 FLEX_START 而不是 STRETCH：右栏由三个按钮撑到 200 多高，
+    // STRETCH 会把入口卡也拉那么高，而卡片没有最近观看时只有一行入口，底下
+    // 就空出一大片。让它按内容收高度，顶边跟右栏对齐。
+    brls::Box* entryRow = new brls::Box(brls::Axis::ROW);
+    entryRow->setMarginTop(20);
+    entryRow->setAlignItems(brls::AlignItems::FLEX_START);
+    this->entryRow = entryRow;
+    this->rebuildTvCard();
+
+    brls::Box* infoColumn = new brls::Box(brls::Axis::COLUMN);
+    infoColumn->setGrow(1);
+    infoColumn->setShrink(1);
 
     ActionTile* featuresTile =
         new ActionTile("cloud/profile/features"_i18n, [] {
             brls::Application::pushActivity(
                 new InfoPage(InfoPage::Section::Features));
         });
-    featuresTile->setWidth(0);
-    featuresTile->setGrow(1);
-    info->addView(featuresTile);
-
-    brls::Box* infoGap = new brls::Box();
-    infoGap->setWidth(16);
-    infoGap->setHeight(1);
-    info->addView(infoGap);
+    featuresTile->setMarginBottom(16);
+    infoColumn->addView(featuresTile);
 
     ActionTile* controlsTile =
         new ActionTile("cloud/profile/controls"_i18n, [] {
             brls::Application::pushActivity(
                 new InfoPage(InfoPage::Section::Controls));
         });
-    controlsTile->setWidth(0);
-    controlsTile->setGrow(1);
-    info->addView(controlsTile);
+    controlsTile->setMarginBottom(16);
+    infoColumn->addView(controlsTile);
 
-    brls::Box* infoGap2 = new brls::Box();
-    infoGap2->setWidth(16);
-    infoGap2->setHeight(1);
-    info->addView(infoGap2);
+    ActionTile* aboutTile =
+        new ActionTile("cloud/profile/about"_i18n, [] {
+            brls::Application::pushActivity(
+                new InfoPage(InfoPage::Section::About));
+        });
+    infoColumn->addView(aboutTile);
 
-    ActionTile* aboutTile = new ActionTile("cloud/profile/about"_i18n, [] {
-        brls::Application::pushActivity(
-            new InfoPage(InfoPage::Section::About));
-    });
-    aboutTile->setWidth(0);
-    aboutTile->setGrow(1);
-    info->addView(aboutTile);
+    entryRow->addView(infoColumn);
+    this->addView(entryRow);
+    this->rightTiles = {featuresTile, controlsTile, aboutTile};
+    this->wireCardFocus();
+}
 
-    this->addView(info);
-
-    // --- Footer -------------------------------------------------------------
-    brls::Box* footerSpacer = new brls::Box();
-    footerSpacer->setGrow(1);
-    footerSpacer->setHeight(1);
-    this->addView(footerSpacer);
-
-    brls::Label* footer = new brls::Label();
-    footer->setFontSize(13);
-    footer->setTextColor(theme["cloud/text_secondary"]);
-    footer->setHeight(18);
-    footer->setText("cloud/profile/version"_i18n + " " NXKIT_APP_VERSION);
-    this->addView(footer);
+/// 卡片和右栏之间的左右键路由。卡片会被重建（历史 / 补位变化），每建好一张
+/// 都要把右栏三块瓦片的 LEFT 重新指向它，否则旧指针悬空。
+void ProfilePage::wireCardFocus() {
+    if (!this->tvCard) return;
+    for (brls::View* tile : this->rightTiles)
+        tile->setCustomNavigationRoute(brls::FocusDirection::LEFT,
+                                       this->tvCard);
+    if (!this->rightTiles.empty())
+        this->tvCard->setCustomNavigationRoute(brls::FocusDirection::RIGHT,
+                                               this->rightTiles[0]);
 }
 
 void ProfilePage::willAppear(bool resetState) {
     brls::Box::willAppear(resetState);
+    TraceLog::instance().add("profile: willAppear");
+    // 看电视回来以后，上次看的台变了 —— 卡片得跟着换。
+    TraceLog::instance().add("profile: rebuild card");
+    this->rebuildTvCard();
+    TraceLog::instance().add("profile: card rebuilt");
     this->refreshAccount();
+    TraceLog::instance().add("profile: account refreshed");
 }
 
 void ProfilePage::refreshAccount() {
@@ -731,6 +1082,215 @@ void ProfilePage::loadAvatar(const std::string& rawUrl) {
 
 void ProfilePage::openLogin() {
     brls::Application::pushActivity(new LoginPage());
+}
+
+void ProfilePage::openTvPage() {
+    TraceLog::instance().add("profile: open tv page");
+    // 还没设源就先要一个：入口按钮这时候写的就是「设置频道源」，弹三选一。
+    if (iptvSource().empty()) {
+        this->openSourceMenu();
+        return;
+    }
+    brls::Application::pushActivity(new TvPage());
+}
+
+/// 卡片要画的最近看过的台。历史是这一版才有的键，老配置里只有 tv_last_channel。
+std::vector<TvRecentChannel> ProfilePage::watchedHistory() const {
+    std::vector<TvRecentChannel> recent;
+    const nlohmann::json& root = nxkit::Config::instance().data();
+    if (root.contains("player") && root["player"].contains("tv_recent")) {
+        for (const nlohmann::json& item : root["player"]["tv_recent"]) {
+            if (!item.is_object()) continue;
+            TvRecentChannel entry;
+            entry.name = item.value("n", std::string());
+            entry.logo = item.value("l", std::string());
+            entry.group = item.value("g", std::string());
+            if (!entry.name.empty()) recent.push_back(entry);
+        }
+    }
+    return recent;
+}
+
+/// 卡片的内容（最近看过的台、副标题、按钮文案）都是构造时定死的，变了就重建。
+void ProfilePage::rebuildTvCard() {
+    if (!this->entryRow) return;
+    const std::vector<TvRecentChannel> recent = this->watchedHistory();
+    this->buildTvCard(recent);
+    // 历史不满三块就拿播放列表的头几个台补位：半张空卡比多画几块难看得多。
+    if (recent.size() < 3) this->fetchSuggestedChannels();
+}
+
+void ProfilePage::buildTvCard(const std::vector<TvRecentChannel>& recent) {
+    if (!this->entryRow) return;
+
+    // 内容指纹：一样就别重建（willAppear 每次进这一页都会跑）。频道源也算在
+    // 里面 —— 按钮文案取决于有没有源，设完源回来卡片得跟着改口。
+    std::string fingerprint = iptvSource() + "\n";
+    for (const auto& item : recent)
+        fingerprint += item.name + "|" + item.logo + "|" + item.group + ";";
+    if (this->tvCard && fingerprint == this->cardFingerprint) return;
+    this->cardFingerprint = fingerprint;
+
+    // 焦点原来在旧卡片里吗？在的话重建完要还回去，否则按键就没了着落。
+    bool focusInCard = false;
+    for (brls::View* view = brls::Application::getCurrentFocus(); view;
+         view = view->getParent()) {
+        if (view == this->tvCard) {
+            focusInCard = true;
+            break;
+        }
+    }
+
+    if (this->tvCard) {
+        // removeView 会立刻释放旧卡片，而卡片里的瓦片可能正拿着焦点。摘掉之前先
+        // 把两处引用清干净：currentFocus（按键时要在它身上查导航路由）和
+        // entryRow 的 lastFocusedView（getDefaultFocus 会解引用它）。留着悬空
+        // 指针，下一次按键或换焦点就崩在已销毁的 View 上。
+        TraceLog::instance().add("card: tearing the old one down");
+        // 只有焦点真在旧卡片里才需要摘：先无条件清掉的话，焦点原本停在别处
+        // （比如标签栏）就会变成「无人持有焦点」，而 borealis 的
+        // setInputType(GAMEPAD) 会直接解引用 currentFocus —— 下一次按键就崩。
+        if (focusInCard) brls::Application::clearFocus();
+        this->entryRow->setLastFocusedView(nullptr);
+        this->entryRow->removeView(this->tvCard);
+    }
+    TvEntryCard* card = new TvEntryCard(recent, [this] {
+        this->openTvPage();
+    });
+    card->openRecent = [this](const std::string& name,
+                              const std::string& logo) {
+        this->openRecentChannel(name, logo);
+    };
+    card->setWidth(0);
+    card->setGrow(1);
+    card->setMarginRight(16);
+    // 先把新卡片存进成员再连线：wireCardFocus 读的就是这个成员，晚一步它就还
+    // 指着刚被释放的旧卡片。
+    this->tvCard = card;
+    // 卡片和右栏之间也断链（entryRow 的两个子节点都是 COLUMN，左右键在它们
+    // 身上轴不匹配），同样显式接上。
+    this->wireCardFocus();
+    this->entryRow->addView(card, 0);
+    TraceLog::instance().add("card: new card attached");
+    // 焦点原来在旧卡片里就还给新卡片。无条件抢会把每次进这一页的焦点都拽到
+    // 卡片上 —— 用户多半停在标签栏或者上一行的按钮上。
+    if (focusInCard) brls::Application::giveFocus(card);
+}
+
+/// 播放列表里的前几个台，补进卡片当快捷入口。列表是内存缓存的，第二次以后
+/// 是同步就能拿到的量级。
+void ProfilePage::fetchSuggestedChannels() {
+    if (this->suggesting) return;
+    this->suggesting = true;
+    cpr::async([this, alive = this->alive] {
+        IptvSnapshot snapshot;
+        try {
+            snapshot = iptvSnapshot(false);
+        } catch (...) {
+            snapshot.error = "suggested";
+        }
+        std::vector<TvRecentChannel> picked;
+        for (const IptvChannel& channel : snapshot.channels) {
+            if (picked.size() == 3) break;
+            if (channel.name.empty() || channel.urls.empty()) continue;
+            picked.push_back({channel.name, channel.logo,
+                              stripEmoji(channel.group)});
+        }
+        brls::sync([this, alive, picked] {
+            if (!*alive) return;
+            this->suggesting = false;
+            std::vector<TvRecentChannel> recent = this->watchedHistory();
+            for (const auto& item : picked) {
+                if (recent.size() >= 3) break;
+                bool duplicate = false;
+                for (const auto& have : recent)
+                    if (have.name == item.name) duplicate = true;
+                if (!duplicate) recent.push_back(item);
+            }
+            this->buildTvCard(recent);
+        });
+    });
+}
+
+/// 点最近看过的某一块瓦片：把它设成"上次看的台"再进看电视页 —— TvPage 起播时
+/// 就是照着这个键找回那个台的。
+void ProfilePage::openRecentChannel(const std::string& name,
+                                    const std::string& logo) {
+    TraceLog::instance().add("profile: open recent " + name);
+    auto& config = nxkit::Config::instance();
+    config.setString("player.tv_last_channel", name);
+    config.setString("player.tv_last_logo", logo);
+    config.save();
+    brls::Application::pushActivity(new TvPage());
+}
+
+/// 频道源三选一：SD 卡导入 / 自己输地址 / 局域网共享。以前只有「按 A 要源」
+/// 一条路，SD 卡里现成的 m3u 和手机扫码这两条路都看不见。
+///
+/// 用 Dropdown（跟「选择网盘」同一个弹窗）：三个选项都是"选一项然后开下一层"，
+/// 没有谁更危险，卡片弹窗反而多一层视觉。
+void ProfilePage::openSourceMenu() {
+    TraceLog::instance().add("profile: open source menu");
+    const std::vector<std::string> options = {
+        "cloud/tv/menu_from_card"_i18n, "cloud/tv/menu_type"_i18n,
+        "cloud/tv/menu_lan"_i18n};
+
+    // Dropdown 先跑选中回调再退栈，在回调里推新界面会把 dropdown 自己替换掉，
+    // 所以回调只记选择，动作放到退栈之后的 dismiss 回调里。
+    auto choice = std::make_shared<int>(-1);
+    brls::Dropdown* dropdown = new brls::Dropdown(
+        "cloud/settings/tv_source"_i18n, options,
+        [choice](int picked) { *choice = picked; }, 0, [this, choice](int) {
+            switch (*choice) {
+                case 0:
+                    brls::Application::pushActivity(new LocalFilePickerPage(
+                        [this](const std::vector<std::string>& paths) {
+                            if (paths.empty()) return;
+                            iptvSetSource(paths[0]);
+                            this->rebuildTvCard();
+                        },
+                        std::string("sdmc:/"), brls::getStr("cloud/tv/import"),
+                        std::string(), true));
+                    break;
+                case 1:
+                    this->openTvSource();
+                    break;
+                case 2: {
+                    const std::string url = SdShare::instance().url();
+                    if (url.empty()) {
+                        brls::Application::notify(
+                            "cloud/settings/share_disabled"_i18n);
+                        break;
+                    }
+                    presentShareInfo(url);
+                    break;
+                }
+                default:
+                    break;
+            }
+        });
+    brls::Application::pushActivity(new brls::Activity(dropdown));
+}
+
+/// 频道源：输一个 m3u 的 URL，或者 sdmc: 路径。存完卡片上的副标题跟着变；
+/// 本来是空的就顺手把看电视页推出去，省得再点一次。
+void ProfilePage::openTvSource() {
+    const bool wasEmpty = iptvSource().empty();
+    brls::Application::getImeManager()->openForText(
+        [this, wasEmpty](std::string typed) {
+            // iptvSetSource() trims and drops the cached playlist, so the next
+            // open fetches the new list.
+            iptvSetSource(typed);
+            const std::string saved = iptvSource();
+            brls::sync([this, saved, wasEmpty] {
+                // 源变了卡片本身不变（它只显示上次看的台），但没源时点卡片就是
+                // 为了要源，存完直接进去。
+                if (wasEmpty && !saved.empty())
+                    brls::Application::pushActivity(new TvPage());
+            });
+        },
+        brls::getStr("cloud/settings/tv_source"),
+        brls::getStr("cloud/tv/source_hint"), 512, iptvSource());
 }
 
 void ProfilePage::logout() {

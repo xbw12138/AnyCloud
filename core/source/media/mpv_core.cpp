@@ -15,6 +15,8 @@
 #include <borealis/core/thread.hpp>
 #include <fmt/format.h>
 
+#include <string>
+
 #ifdef __SWITCH__
 #include <switch.h>
 #endif
@@ -245,13 +247,6 @@ void MPVCore::init() {
     mpv_set_option_string(mpv, "sub-shadow-offset", "1.5");
     mpv_set_option_string(mpv, "sub-margin-y", "40");
 
-    if (MPVCore::LOW_QUALITY) {
-        brls::Logger::info("lavc: skip loop filter and set fast decode");
-        mpv_set_option_string(mpv, "vd-lavc-skiploopfilter", "all");
-        mpv_set_option_string(mpv, "vd-lavc-fast", "yes");
-        mpv_set_option_string(mpv, "profile", "fast");
-    }
-
     if (MPVCore::INMEMORY_CACHE) {
         brls::Logger::info("set memory cache: {}MB", MPVCore::INMEMORY_CACHE);
         mpv_set_option_string(
@@ -264,12 +259,8 @@ void MPVCore::init() {
         mpv_set_option_string(mpv, "cache", "no");
     }
 
-    if (HARDWARE_DEC) {
-        mpv_set_option_string(mpv, "hwdec", PLAYER_HWDEC_METHOD.c_str());
-        brls::Logger::info("MPV hardware decode: {}", PLAYER_HWDEC_METHOD);
-    } else {
-        mpv_set_option_string(mpv, "hwdec", "no");
-    }
+    mpv_set_option_string(mpv, "hwdec", kHwdecMethod);
+    brls::Logger::info("MPV decode: {}", kHwdecMethod);
 
     // Downscaling 4K video to the 1080p output is a per-frame 2:1 filter, and
     // the default spline36 costs more than the GPU can spare at 60 fps. Set at
@@ -289,6 +280,8 @@ void MPVCore::init() {
     // 4K NV12 一帧 8.3MB，60fps 下就是每秒约 500MB 的分配/释放，而堆只有一
     // 十几 MB 空闲 —— 崩在 _malloc_r / _memalign_r 里就是这条路径压出来的。
     mpv_set_option_string(mpv, "vd-lavc-dr", "yes");
+    // 4 路线程是 4K 稳定期的取值：2 线在 1080p60 上喂不出 60fps（每帧只有
+    // 16.6ms，两线来不及解码就开始掉帧）。堆压力交给缓冲深度去平衡。
     mpv_set_option_string(mpv, "vd-lavc-threads", "4");
     // The bridge is a local HTTP server and already retries failed SMB reads.
     // mpv's default libavformat reconnect restarts the whole URL from byte 0
@@ -440,6 +433,13 @@ void MPVCore::initializeVideo() {
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
                            this->media_texture, 0);
 
+    // glTexImage2D 出来的纹理内容是未初始化的（多半是白的），首帧解码出来之前
+    // 屏幕就是一片白。先清成黑色：加载期间是黑屏，跟电视一样。
+    glViewport(0, 0, (GLsizei)brls::Application::windowWidth,
+               (GLsizei)brls::Application::windowHeight);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
         brls::Logger::error("glCheckFramebufferStatus failed");
         return;
@@ -508,6 +508,11 @@ void MPVCore::setFrameSize(brls::Rect r) {
     glBindTexture(GL_TEXTURE_2D, this->media_texture);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, drawWidth, drawHeight, 0, GL_RGBA,
                  GL_UNSIGNED_BYTE, nullptr);
+    // 重新分配尺寸后纹理又是未初始化的，清一次黑，免得切换底座时闪白。
+    glBindFramebuffer(GL_FRAMEBUFFER, this->media_framebuffer);
+    glViewport(0, 0, drawWidth, drawHeight);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
     this->mpv_fbo.w = drawWidth;
     this->mpv_fbo.h = drawHeight;
 
@@ -554,6 +559,18 @@ void MPVCore::setFrameSize(brls::Rect r) {
 }
 
 bool MPVCore::isValid() { return mpv_context != nullptr; }
+
+void MPVCore::clearBlack() {
+#ifdef MPV_USE_FB
+    glBindFramebuffer(GL_FRAMEBUFFER, default_framebuffer);
+    glViewport(0, 0, (GLsizei)brls::Application::windowWidth,
+               (GLsizei)brls::Application::windowHeight);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+#else
+    (void)0;
+#endif
+}
 
 void MPVCore::draw(brls::Rect area, float alpha) {
     if (mpv_context == nullptr) return;
@@ -860,6 +877,48 @@ void MPVCore::setVolume(int64_t value) {
     if (value < 0 || value > 100) return;
     command_async("set", "volume", value);
     MPVCore::VIDEO_VOLUME = (int)value;
+}
+
+namespace {
+
+/// "f" of "32f=3" for every EQ point that has a non-zero gain, comma joined.
+std::string eqBandsToFilter(const std::vector<int>& gains,
+                            const int* bands, int count) {
+    std::string out;
+    for (int i = 0; i < count && i < (int)gains.size(); i++) {
+        if (gains[i] == 0) continue;
+        if (!out.empty()) out += ",";
+        out += fmt::format("{}f={}", bands[i], gains[i]);
+    }
+    return out;
+}
+
+}  // namespace
+
+/// Builds mpv's `audio-filter` value from EQ_GAINS / LOUDNORM_NORM. Called on
+/// every stream start so a settings change lands with the next file without
+/// rebuilding the mpv context.
+std::string MPVCore::buildAudioFilter() {
+    std::string chain;
+    if (!LOUDNORM_NORM.empty()) {
+        chain += "loudnorm=I=" + LOUDNORM_NORM + ":TP=-1.5:LRA=11";
+    }
+    bool anyGain = false;
+    for (int gain : EQ_GAINS)
+        if (gain != 0) anyGain = true;
+    if (anyGain) {
+        if (!chain.empty()) chain += ",";
+        chain += "firequalizer=" +
+                 eqBandsToFilter(EQ_GAINS, EQ_BANDS, EQ_BAND_COUNT);
+    }
+    return chain;
+}
+
+void MPVCore::applyAudioFilter() {
+    const std::string chain = buildAudioFilter();
+    command_async("set", "audio-filter", chain);
+    if (!chain.empty())
+        brls::Logger::info("mpv: audio filter {}", chain);
 }
 
 int64_t MPVCore::getVolume() const { return this->volume; }
