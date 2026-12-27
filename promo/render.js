@@ -4,9 +4,8 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 
 const JOBS = [
+  { html: 'poster-2.7.5-douyin.html', out: 'AnyCloud-2.7.5-poster-douyin.png', w: 1440, h: 2560 },
   { html: 'poster-2.7.0-douyin.html', out: 'AnyCloud-2.7.0-poster-douyin.png', w: 1440, h: 2560 },
-  { html: 'poster-2.6.21-douyin.html', out: 'AnyCloud-2.6.21-poster-douyin.png', w: 1440, h: 2560 },
-  { html: 'poster-2.6.21-landscape.html', out: 'AnyCloud-2.6.21-poster-landscape.png', w: 1920, h: 1080 },
 ];
 
 (async () => {

@@ -1865,7 +1865,9 @@ void FileListPage::showLoginState() {
     if (this->grid) this->grid->setVisibility(brls::Visibility::GONE);
     this->emptyView->setVisibility(brls::Visibility::VISIBLE);
     bool isSmb = this->provider && this->provider->kind() == "smb";
-    bool isWebDav = this->provider && this->provider->kind() == "webdav";
+    // 飞牛私有云的文件浏览就是 WebDAV，空状态文案走同一套。
+    bool isWebDav = this->provider && (this->provider->kind() == "webdav" ||
+                                       this->provider->kind() == "fnos");
     bool isJellyfin = this->provider && this->provider->kind() == "jellyfin";
     this->emptyView->setContent(
         CloudEmptyView::Mode::Login,

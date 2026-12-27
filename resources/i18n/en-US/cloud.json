@@ -699,12 +699,12 @@
   "jellyfin": {
     "title": "Jellyfin / Emby",
     "url": "Server address",
-    "url_value": "required, e.g. 192.168.1.10:8096",
+    "url_value": "required, e.g. 192.168.1.10:8096; fnOS video uses :8005",
     "user": "User name",
     "user_value": "required",
     "password": "Password",
     "password_value": "leave empty to reuse the last one",
-    "hint": "The library is browsed like a drive; playback streams the original file without transcoding.",
+    "hint": "The library is browsed like a drive; playback streams the original file without transcoding. fnOS video listens on 8005: sign in with the NAS account, or create separate accounts for the family.",
     "connect": "Sign in",
     "edit": "Edit",
     "required": "Fill in the server address and user name first",
@@ -830,6 +830,15 @@
     "edit": "Edit",
     "configure": "Sign in to WebDAV",
     "logout_confirm": "Disconnect this WebDAV account? You will have to enter the address and account again"
+  },
+  "fnos": {
+    "title": "Connect fnOS",
+    "url_value": "e.g. http://192.168.1.10:5005",
+    "user_value": "Required — fnOS has no anonymous access",
+    "connect": "Connect",
+    "hint": "Enable WebDAV under the NAS file-sharing settings and pick the visible folders · ↑/↓ Select  A Edit  X Connect  B Back",
+    "configure": "Sign in to fnOS",
+    "logout_confirm": "Disconnect this fnOS account? You will have to enter the address and account again"
   },
   "backup": {
     "err_path": "Invalid backup path",

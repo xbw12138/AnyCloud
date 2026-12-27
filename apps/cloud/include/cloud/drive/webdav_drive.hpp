@@ -22,9 +22,19 @@ class WebDavDrive : public DriveProvider {
 public:
     explicit WebDavDrive(const Connection& connection);
 
-    std::string id() const override { return "webdav:" + this->connection.id; }
-    std::string kind() const override { return "webdav"; }
-    std::string name() const override { return "WebDAV"; }
+    /// 飞牛私有云走的是同一套 WebDAV 实现，只是入口不同。id / kind / name 都得
+    /// 如实回报连接的类型：findKind("fnos") 靠 kind() 认人，切换器那一栏点了要
+    /// 有反应；「我的」页还拿 name() 跟存下来的连接名比。
+    std::string id() const override {
+        return this->connection.provider + ":" + this->connection.id;
+    }
+    std::string kind() const override {
+        return this->connection.provider.empty() ? "webdav"
+                                                 : this->connection.provider;
+    }
+    std::string name() const override {
+        return this->connection.provider == "fnos" ? "飞牛私有云" : "WebDAV";
+    }
     std::string rootId() const override { return "/"; }
 
     void loadCredentials() override;

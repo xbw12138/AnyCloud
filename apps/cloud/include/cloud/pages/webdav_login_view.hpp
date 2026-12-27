@@ -16,9 +16,16 @@ namespace cloud {
 /// Enter the collection url and optional account of a WebDAV server. A
 /// successful PROPFIND is the equivalent of a successful QR login: the account
 /// is saved and the page closes.
+///
+/// 飞牛私有云复用这张表（它文件浏览就是 WebDAV），只是标题与提示得换成自己的
+/// —— 否则点「飞牛私有云」开出来的表单写着「WebDAV」，端口也不提。
 class WebDavLoginView : public brls::Box {
 public:
-    WebDavLoginView();
+    explicit WebDavLoginView(
+        const std::string& titleI18n = "cloud/webdav/title",
+        const std::string& hintI18n = "cloud/webdav/hint",
+        const std::string& connectI18n = "cloud/webdav/connect",
+        const std::string& userI18n = "cloud/webdav/user_value");
     ~WebDavLoginView() override;
 
     void willAppear(bool resetState = false) override;
@@ -34,6 +41,11 @@ private:
     void setStatus(const std::string& text, bool error);
 
     WebDavConfig form;
+    /// 标题 / 提示 / 按钮文案的 i18n 键。飞牛入口传自己那一套，见构造函数。
+    std::string titleKey;
+    std::string hintKey;
+    std::string connectKey;
+    std::string userKey;
     brls::Label* values[FieldCount] = {nullptr};
     brls::View* firstRow = nullptr;
     brls::Label* status = nullptr;

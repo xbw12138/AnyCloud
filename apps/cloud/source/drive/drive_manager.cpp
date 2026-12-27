@@ -45,6 +45,11 @@ const KindEntry kKinds[] = {
     // provider 代码都保留，加回这里即可启用。
     {"smb", "网络邻居(smb)"},
     {"webdav", "WebDAV"},
+    // 飞牛私有云（fnOS）没有给第三方准备长期有效的 HTTP token：文件浏览走它自带
+    // 的 WebDAV（默认 5005，要在 NAS 的「设置 → 文件共享协议」里手动开），媒体库
+    // 走 8005 上的 Emby/Jellyfin 兼容接口。两条路 AnyCloud 都已经实现了，所以这
+    // 一源只是「预设好端口的 WebDAV 入口」，不另写一个 provider。
+    {"fnos", "飞牛私有云"},
     {"jellyfin", "Jellyfin / Emby"},
 };
 
@@ -60,6 +65,8 @@ std::shared_ptr<DriveProvider> createProvider(const Connection& connection) {
     if (kind == "ctfile") return std::make_shared<CtfileDrive>(connection);
     if (kind == "smb") return std::make_shared<SmbDrive>(connection);
     if (kind == "webdav") return std::make_shared<WebDavDrive>(connection);
+    // 飞牛私有云的文件浏览就是 WebDAV，用同一个实现。
+    if (kind == "fnos") return std::make_shared<WebDavDrive>(connection);
     if (kind == "jellyfin") return std::make_shared<JellyfinDrive>(connection);
     return nullptr;
 }

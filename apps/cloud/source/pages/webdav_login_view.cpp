@@ -87,7 +87,12 @@ private:
 
 }  // namespace
 
-WebDavLoginView::WebDavLoginView() {
+WebDavLoginView::WebDavLoginView(const std::string& titleI18n,
+                                 const std::string& hintI18n,
+                                 const std::string& connectI18n,
+                                 const std::string& userI18n)
+    : titleKey(titleI18n), hintKey(hintI18n), connectKey(connectI18n),
+  userKey(userI18n) {
     brls::Theme theme = brls::Application::getTheme();
 
     this->setAxis(brls::Axis::COLUMN);
@@ -95,7 +100,7 @@ WebDavLoginView::WebDavLoginView() {
     this->setAlignItems(brls::AlignItems::STRETCH);
 
     brls::Label* title = new brls::Label();
-    title->setText("cloud/webdav/title"_i18n);
+    title->setText(this->titleKey);
     title->setFontSize(28);
     title->setMarginBottom(20);
     title->setHorizontalAlign(brls::HorizontalAlign::CENTER);
@@ -112,12 +117,12 @@ WebDavLoginView::WebDavLoginView() {
 
     this->addField(Url, "cloud/webdav/url"_i18n, "cloud/webdav/url_value"_i18n);
     this->addField(User, "cloud/webdav/user"_i18n,
-                   "cloud/webdav/user_value"_i18n);
+                   this->userKey);
     this->addField(Password, "cloud/webdav/password"_i18n,
                    "cloud/webdav/password_value"_i18n);
 
     brls::Label* hint = new brls::Label();
-    hint->setText("cloud/webdav/hint"_i18n);
+    hint->setText(this->hintKey);
     hint->setFontSize(14);
     hint->setMarginTop(4);
     hint->setTextColor(theme["cloud/text_secondary"]);
@@ -125,7 +130,7 @@ WebDavLoginView::WebDavLoginView() {
     this->addView(hint);
 
     this->connectButton = new brls::Button();
-    this->connectButton->setText("cloud/webdav/connect"_i18n);
+    this->connectButton->setText(this->connectKey);
     this->connectButton->setMarginTop(16);
     this->connectButton->setStyle(&brls::BUTTONSTYLE_PRIMARY);
     this->connectButton->registerClickAction([this](brls::View*) {
@@ -142,7 +147,7 @@ WebDavLoginView::WebDavLoginView() {
     this->addView(this->status);
 
     // X connects from anywhere in the form, matching the hint.
-    this->registerAction("cloud/webdav/connect"_i18n, brls::BUTTON_X,
+    this->registerAction(this->connectKey, brls::BUTTON_X,
                          [this](brls::View*) {
                              this->connect();
                              return true;
@@ -195,7 +200,7 @@ void WebDavLoginView::refreshValues() {
     };
 
     show(Url, this->form.url, "cloud/webdav/url_value"_i18n);
-    show(User, this->form.user, "cloud/webdav/user_value"_i18n);
+    show(User, this->form.user, this->userKey);
     show(Password, this->form.password.empty() ? "" : "••••••",
          "cloud/webdav/password_value"_i18n);
 }
@@ -216,7 +221,7 @@ void WebDavLoginView::edit(Field field) {
             break;
         case User:
             title = "cloud/webdav/user"_i18n;
-            subheader = "cloud/webdav/user_value"_i18n;
+            subheader = this->userKey;
             initial = this->form.user;
             break;
         case Password:

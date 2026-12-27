@@ -1009,6 +1009,8 @@ void ProfilePage::applyAccount() {
         this->refreshTile->setVisibility(brls::Visibility::GONE);
         this->accountTile->setTitle(provider->kind() == "smb"
                                         ? "cloud/smb/configure"_i18n
+                                    : provider->kind() == "fnos"
+                                        ? "cloud/fnos/configure"_i18n
                                     : provider->kind() == "webdav"
                                         ? "cloud/webdav/configure"_i18n
                                     : provider->kind() == "jellyfin"
@@ -1318,11 +1320,13 @@ void ProfilePage::logout() {
     auto provider = DriveManager::instance().current();
     if (!provider) return;
 
-    // The SMB share / WebDAV / Jellyfin account has no QR step: signing out
-    // means configuring the connection again, so it must not talk about
+    // The SMB share / WebDAV / 飞牛 / Jellyfin account has no QR step: signing
+    // out means configuring the connection again, so it must not talk about
     // scanning a code.
     std::string confirm = provider->kind() == "smb"
                               ? "cloud/smb/logout_confirm"_i18n
+                          : provider->kind() == "fnos"
+                              ? "cloud/fnos/logout_confirm"_i18n
                           : provider->kind() == "webdav"
                               ? "cloud/webdav/logout_confirm"_i18n
                           : provider->kind() == "jellyfin"
@@ -1351,7 +1355,8 @@ void showProviderPicker(std::function<void()> onChanged) {
     // One entry per drive type: saved SMB shares are accounts of "smb" and are
     // picked from the account list instead of cluttering this menu.
     static const char* kinds[] = {"quark", "aliyun", "115", "baidu",
-                                  "189",   "smb",    "webdav", "jellyfin"};
+                                  "189",   "smb",    "webdav", "fnos",
+                                  "jellyfin"};
     std::vector<std::string> names;
     std::vector<std::shared_ptr<DriveProvider>> targets;
     auto current = manager.current();

@@ -69,20 +69,28 @@ LoginPage::LoginPage(bool newAccount, const std::string& fallbackId)
     : newAccount(newAccount), fallbackId(fallbackId) {}
 
 brls::View* LoginPage::createContentView() {
-    // SMB / WebDAV / Jellyfin have no QR code: their forms play the role of
-    // the scan step.
+    // SMB / WebDAV / 飞牛 / Jellyfin have no QR code: their forms play the role
+    // of the scan step.
     auto provider = DriveManager::instance().current();
     if (provider) {
         this->kind = provider->kind();
         this->connectionId = provider->connectionId();
     }
-    if (provider && (provider->kind() == "smb" || provider->kind() == "webdav" ||
+    // 飞牛私有云的文件浏览就是 WebDAV，表单也复用，只有标题与提示不同。
+    const bool webDavFamily = provider &&
+                              (provider->kind() == "webdav" ||
+                               provider->kind() == "fnos");
+    if (provider && (provider->kind() == "smb" || webDavFamily ||
                      provider->kind() == "jellyfin")) {
         brls::Box* page = new brls::Box(brls::Axis::COLUMN);
         page->setGrow(1);
         page->setAlignItems(brls::AlignItems::CENTER);
         page->setJustifyContent(brls::JustifyContent::CENTER);
-        if (provider->kind() == "webdav") {
+        if (provider->kind() == "fnos") {
+            page->addView(new WebDavLoginView(
+                "cloud/fnos/title"_i18n, "cloud/fnos/hint"_i18n,
+                "cloud/fnos/connect"_i18n, "cloud/fnos/user_value"_i18n));
+        } else if (provider->kind() == "webdav") {
             page->addView(new WebDavLoginView());
         } else if (provider->kind() == "jellyfin") {
             page->addView(new JellyfinLoginView());

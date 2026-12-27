@@ -403,7 +403,12 @@ bool WebDavSession::probe(std::string& error) {
         return false;
     }
     // 207 is the multistatus answer; a few servers reply 200 for depth 0.
-    if (response.status != 207 && response.status != 200) {
+    // 404 / 405 也算通：飞牛 1.2.0701 对已存在的共享目录做 Depth:0 的 PROPFIND
+    // 必现 404（有的实现回 405），可那已经证明 WebDAV 服务在跑了 —— 这里判失败
+    // 的话，地址账号全对也连不上。401 / 403 不在这一层拦，交给登录表单报
+    // 「用户名或密码不正确」。
+    if (response.status != 207 && response.status != 200 &&
+        response.status != 404 && response.status != 405) {
         error = describe(response);
         return false;
     }
