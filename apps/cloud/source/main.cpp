@@ -141,9 +141,10 @@ int main(int argc, char** argv) {
 
     nxkit::AppConfig config;
     config.title = "AnyCloud";
-    // Teal accent matching the AnyCloud icon.
-    config.lightAccent = nvgRGB(20, 190, 140);
-    config.darkAccent = nvgRGB(60, 220, 170);
+    // Accent taken from the AnyCloud icon (#6759EC); the dark variant is
+    // lifted a step so it stays readable on the dark canvas.
+    config.lightAccent = nvgRGB(103, 89, 236);
+    config.darkAccent = nvgRGB(143, 131, 255);
 
     // Temporary: CLOUD_DEBUG_LOGIN=1 opens the QR login page directly.
     const bool debugLogin = std::getenv("CLOUD_DEBUG_LOGIN") != nullptr;

@@ -377,7 +377,7 @@ public:
         const NVGcolor accent = theme["brls/accent"];
 
         this->setAxis(brls::Axis::COLUMN);
-        this->setPadding(24, 28, 24, 28);
+        this->setPadding(18, 28, 18, 28);
         this->setCornerRadius(20);
         this->setHighlightCornerRadius(20);
         this->setBorderColor(accent);
@@ -461,11 +461,19 @@ public:
 
         // --- 最近看过的台 -----------------------------------------------------
         if (!recent.empty()) {
+            // 整张卡被 entryRow 的 STRETCH 拉到跟右栏一样高。这一层弹簧吃掉多出
+            // 来的空间，把分隔线与瓦片压到卡片底部 —— 否则那些空间全堆在标题
+            // 下面，看着像下半张卡是空的。
+            brls::Box* spring = new brls::Box(brls::Axis::ROW);
+            spring->setGrow(1);
+            spring->setShrink(1);
+            this->addView(spring);
+
             brls::Box* divider = new brls::Box(brls::Axis::ROW);
             divider->setHeight(1);
             divider->setBackgroundColor(theme["cloud/border"]);
-            divider->setMarginTop(20);
-            divider->setMarginBottom(18);
+            divider->setMarginTop(14);
+            divider->setMarginBottom(12);
             this->addView(divider);
 
             brls::Box* tiles = new brls::Box(brls::Axis::ROW);
@@ -647,8 +655,21 @@ ProfilePage::ProfilePage() {
     brls::Theme theme = brls::Application::getTheme();
     gLiveProfile = this;
     this->setAxis(brls::Axis::COLUMN);
-    this->setPadding(24, 48, 24, 48);
+    this->setPadding(16, 48, 16, 48);
     this->setBackgroundColor(theme["cloud/bg"]);
+
+    // 这一页的内容比屏幕高：账号卡（带容量条）、动作行、设置行，加上最后那行
+    // 入口卡，加起来 600 px 出头。间距已经收到一页装得下，但右栏那三块瓦片与
+    // 入口卡的高度不由这一页决定 —— 真挤下去时还得能滚，所以留着 scroller。
+    brls::ScrollingFrame* scroller = new brls::ScrollingFrame();
+    scroller->setGrow(1);
+    scroller->setHideHighlight(true);
+    this->content = new brls::Box(brls::Axis::COLUMN);
+    this->content->setPaddingRight(6);
+    this->content->setAlignItems(brls::AlignItems::STRETCH);
+    scroller->setContentView(this->content);
+    this->addView(scroller);
+
     this->build();
     this->driveGeneration = DriveManager::instance().generation();
     // Popping a login page back onto this tab does not fire willAppear, so the
@@ -683,7 +704,7 @@ void ProfilePage::build() {
     // The active drive is shown by the badge in the tab bar, so the card can
     // start right at the top of the page.
     brls::Box* card = new brls::Box(brls::Axis::COLUMN);
-    card->setPadding(28, 30, 26, 30);
+    card->setPadding(20, 30, 20, 30);
     card->setCornerRadius(24);
     card->setBackgroundColor(theme["cloud/surface"]);
 
@@ -766,7 +787,7 @@ void ProfilePage::build() {
 
     // Storage usage block, hidden while signed out or before capacity loads.
     this->capacityBox = new brls::Box(brls::Axis::COLUMN);
-    this->capacityBox->setMarginTop(26);
+    this->capacityBox->setMarginTop(14);
 
     brls::Box* capacityRow = new brls::Box(brls::Axis::ROW);
     capacityRow->setAlignItems(brls::AlignItems::CENTER);
@@ -788,16 +809,16 @@ void ProfilePage::build() {
 
     this->capacityBar = new StorageBar();
     this->capacityBar->setHeight(8);
-    this->capacityBar->setMarginTop(12);
+    this->capacityBar->setMarginTop(8);
     this->capacityBar->setWidthPercentage(100);
     this->capacityBox->addView(this->capacityBar);
 
     card->addView(this->capacityBox);
-    this->addView(card);
+    this->content->addView(card);
 
     // --- Actions ------------------------------------------------------------
     brls::Box* actions = new brls::Box(brls::Axis::ROW);
-    actions->setMarginTop(20);
+    actions->setMarginTop(12);
 
     this->refreshTile =
         new ActionTile("cloud/profile/refresh"_i18n, [this] { this->refreshAccount(); });
@@ -828,13 +849,13 @@ void ProfilePage::build() {
     this->accountTile->setGrow(1);
     actions->addView(this->accountTile);
 
-    this->addView(actions);
+    this->content->addView(actions);
 
     // --- Settings -----------------------------------------------------------
     // Cache cleaning, update check and the home-menu shortcut moved into the
     // settings page, together with the playback options.
     brls::Box* settingsRow = new brls::Box(brls::Axis::ROW);
-    settingsRow->setMarginTop(16);
+    settingsRow->setMarginTop(10);
 
     ActionTile* settingsTile = new ActionTile(
         "cloud/profile/settings"_i18n,
@@ -843,18 +864,18 @@ void ProfilePage::build() {
     settingsTile->setWidth(0);
     settingsTile->setGrow(1);
     settingsRow->addView(settingsTile);
-    this->addView(settingsRow);
+    this->content->addView(settingsRow);
 
     // --- Live TV entry + info column ----------------------------------------
     // 这一行是「我的」的收尾：左边半屏宽是看电视的入口卡（整节从设置页挪过来
     // 的，它藏得太深了），右边竖着排功能介绍 / 操作指南 / 关于三个按钮。
     //
-    // alignItems 用 FLEX_START 而不是 STRETCH：右栏由三个按钮撑到 200 多高，
-    // STRETCH 会把入口卡也拉那么高，而卡片没有最近观看时只有一行入口，底下
-    // 就空出一大片。让它按内容收高度，顶边跟右栏对齐。
+    // alignItems 用 STRETCH：两边上下边缘对齐，右栏三块瓦片撑到多高，入口卡就
+    // 多高。卡片内部靠一层弹簧把分隔线与最近观看压到底部，多出来的空间留在
+    // 标题下面 —— 没有最近观看时（罕见，补位会填上）卡片中间会空着。
     brls::Box* entryRow = new brls::Box(brls::Axis::ROW);
-    entryRow->setMarginTop(20);
-    entryRow->setAlignItems(brls::AlignItems::FLEX_START);
+    entryRow->setMarginTop(12);
+    entryRow->setAlignItems(brls::AlignItems::STRETCH);
     this->entryRow = entryRow;
     this->rebuildTvCard();
 
@@ -867,7 +888,7 @@ void ProfilePage::build() {
             brls::Application::pushActivity(
                 new InfoPage(InfoPage::Section::Features));
         });
-    featuresTile->setMarginBottom(16);
+    featuresTile->setMarginBottom(10);
     infoColumn->addView(featuresTile);
 
     ActionTile* controlsTile =
@@ -875,7 +896,7 @@ void ProfilePage::build() {
             brls::Application::pushActivity(
                 new InfoPage(InfoPage::Section::Controls));
         });
-    controlsTile->setMarginBottom(16);
+    controlsTile->setMarginBottom(10);
     infoColumn->addView(controlsTile);
 
     ActionTile* aboutTile =
@@ -886,7 +907,7 @@ void ProfilePage::build() {
     infoColumn->addView(aboutTile);
 
     entryRow->addView(infoColumn);
-    this->addView(entryRow);
+    this->content->addView(entryRow);
     this->rightTiles = {featuresTile, controlsTile, aboutTile};
     this->wireCardFocus();
 }

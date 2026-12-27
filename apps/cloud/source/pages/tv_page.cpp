@@ -131,7 +131,7 @@ public:
         this->setMarginBottom(6);
         this->setCornerRadius(19);
         this->setHighlightCornerRadius(19);
-        this->setBorderColor(nvgRGB(0, 229, 192));
+        this->setBorderColor(nvgRGB(143, 131, 255));
         this->setBorderThickness(0);
         this->setFocusable(true);
         // 焦点只由 accent 描边表达：borealis 自己那圈白色 highlight 压在深色
@@ -181,7 +181,7 @@ private:
         const bool focused = this->isFocused();
         if (this->selected) {
             // 选中的分组是一颗实心 accent pill：电视家就是这么标当前位置的。
-            this->setBackgroundColor(nvgRGB(0, 229, 192));
+            this->setBackgroundColor(nvgRGB(143, 131, 255));
             this->setBorderThickness(0);
             this->label->setTextColor(nvgRGB(11, 14, 20));
             return;
@@ -206,7 +206,7 @@ public:
                const std::string& logo, bool current,
                std::function<void()> callback)
         : callback(std::move(callback)), alive(std::make_shared<bool>(true)) {
-        const NVGcolor accent = nvgRGB(0, 229, 192);
+        const NVGcolor accent = nvgRGB(143, 131, 255);
 
         this->setAxis(brls::Axis::ROW);
         this->setAlignItems(brls::AlignItems::CENTER);
@@ -298,7 +298,7 @@ public:
                 nvgBeginPath(vg);
                 nvgRoundedRect(vg, x - grow, y - grow, width + grow * 2,
                                height + grow * 2, 12 + grow);
-                nvgStrokeColor(vg, nvgRGBA(0, 229, 192, alpha[layer]));
+                nvgStrokeColor(vg, nvgRGBA(143, 131, 255, alpha[layer]));
                 nvgStrokeWidth(vg, 3.0f);
                 nvgStroke(vg);
             }

@@ -286,21 +286,21 @@ background:#f7f8fa;color:#111827;-webkit-text-size-adjust:100%;
 font:16px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",Arial,sans-serif}
 .card{max-width:440px;margin:0 auto;background:#fff;border-radius:18px;padding:22px 20px;
 box-shadow:0 10px 30px rgba(17,24,39,.08)}
-.brand{font-size:12px;letter-spacing:.12em;color:#14be8c;font-weight:700}
+.brand{font-size:12px;letter-spacing:.12em;color:#6759ec;font-weight:700}
 h1{font-size:22px;margin:10px 0 6px}
 p.lead{margin:0 0 4px;color:#4b5563;font-size:14px}
 label{display:block;font-size:13px;color:#6b7280;margin:16px 0 6px}
 input{width:100%;height:50px;padding:0 14px;font-size:17px;border:1px solid #e5e7eb;
 border-radius:12px;background:#f9fafb;-webkit-appearance:none;appearance:none}
-input:focus{outline:none;border-color:#14be8c;background:#fff}
-button{width:100%;height:50px;margin-top:18px;border:0;border-radius:12px;background:#14be8c;
+input:focus{outline:none;border-color:#6759ec;background:#fff}
+button{width:100%;height:50px;margin-top:18px;border:0;border-radius:12px;background:#6759ec;
 color:#fff;font-size:16px;font-weight:600;-webkit-appearance:none}
 button:disabled{opacity:.5}
-button.ghost{background:#eef7f3;color:#0f9c73;margin-top:10px}
+button.ghost{background:#efedfc;color:#0f9c73;margin-top:10px}
 textarea{width:100%;padding:12px 14px;font-size:15px;line-height:1.5;border:1px solid #e5e7eb;
 border-radius:12px;background:#f9fafb;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
 resize:vertical;-webkit-appearance:none;appearance:none}
-textarea:focus{outline:none;border-color:#14be8c;background:#fff}
+textarea:focus{outline:none;border-color:#6759ec;background:#fff}
 a{color:#0f9c73}
 .steps{margin:14px 0 0;padding-left:18px;color:#4b5563;font-size:14px}
 .steps li{margin:6px 0}
@@ -308,7 +308,7 @@ a{color:#0f9c73}
 .status.err{color:#e25656}
 .ok{text-align:center;padding:18px 0 8px}
 .ok .mark{width:64px;height:64px;line-height:64px;margin:0 auto 12px;border-radius:50%;
-background:#eef7f3;color:#14be8c;font-size:34px}
+background:#efedfc;color:#6759ec;font-size:34px}
 .hide{display:none}
 .foot{margin-top:16px;font-size:12px;color:#9ca3af;text-align:center}
 </style></head>

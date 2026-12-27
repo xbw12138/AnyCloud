@@ -100,6 +100,10 @@ private:
     brls::Label* capacityValue = nullptr;
     StorageBar* capacityBar = nullptr;
 
+    /// 可滚内容：账号卡、动作行、设置行和入口卡都塞在这里面。这一页比屏幕高，
+    /// 不滚的话看电视入口卡的底部会被切在屏幕外面。
+    brls::Box* content = nullptr;
+
     ActionTile* refreshTile = nullptr;
     ActionTile* switchTile = nullptr;
     brls::Box* switchButton = nullptr;

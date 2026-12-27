@@ -156,8 +156,8 @@ cmake/NXKitApp.cmake 应用打包宏（Switch 下生成 NACP + NRO）
 ## 版本与发布
 
 - 版本号在根 [CMakeLists.txt](CMakeLists.txt) 的 `VERSION_MAJOR/MINOR/REVISION`
-- 当前版本 `2.7.0`：看电视重做成「画面先行」（进入即起播、频道浮层盖在画面上、L/R 换台）；新增节目单、台标缓存、在线字幕搜索、响度归一与均衡器、字幕调整、手动挑线路；解码收敛为唯一一条硬件 copy-back 路径，设置页那三个开关删掉
-- `2.6.21`：4K 恢复硬件解码（软件解码太卡）；按业内做法把崩溃链拆开——坏帧只标脏不再触发解码器重建，帧释放的等待不再依赖已释放的解码器上下文
+- 当前版本 `2.7.1`：主题色换成图标本身那颗蓝紫（`#6759EC` / `#8F83FF`）；「我的」页收紧到一页装下并改成可滚，看电视入口卡与右栏瓦片上下边缘对齐
+- `2.7.0`：看电视重做成「画面先行」（进入即起播、频道浮层盖在画面上、L/R 换台）；新增节目单、台标缓存、在线字幕搜索、响度归一与均衡器、字幕调整、手动挑线路；解码收敛为唯一一条硬件 copy-back 路径，设置页那三个开关删掉
 - 发布包上传到自建商店 `https://ecfun.cc`（`POST /api/v1/admin/apps/cloud/versions`，form 字段 `file` / `version` / `changelog`）；应用内「检查更新」读取同一接口的 `latest_version`
 - 商店详情里的功能介绍通过 `PUT /api/v1/admin/apps/cloud` 的 `description` 字段维护
 - GitHub Release 以版本号作 tag（如 `1.8.0`）并附上 `cloud.nro`；Homebrew App Store 上架后会按 Release 自动抓取新版本，无需重复提交表单
