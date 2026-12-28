@@ -90,6 +90,12 @@ private:
 
     void launch(const std::shared_ptr<TaskState>& state);
     void launchUpload(const std::shared_ptr<TaskState>& state);
+    /// Pro 模块在跑时的下载：写成 .req 交给模块，再轮询 .state 把进度搬回来。
+    /// 模块不在 app 的生命周期里，所以 app 按 HOME 被 suspend 之后它照下。
+    void launchInModule(const std::shared_ptr<TaskState>& state,
+                        const std::string& url, const std::string& headers,
+                        const std::string& path);
+    void pollModuleTask(const std::shared_ptr<TaskState>& state);
 
     void update(const std::shared_ptr<TaskState>& state,
                 std::function<void(TaskState&)> mutate);

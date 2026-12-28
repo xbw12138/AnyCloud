@@ -225,6 +225,7 @@
     "loading": "Loading…",
     "unavailable": "Playback is not supported in this build",
     "no_stream": "No playable stream found",
+    "loading_timeout": "This link is not delivering — try another quality",
     "error": "Playback error",
     "paused": "Paused",
     "forward": "Forward",
@@ -622,7 +623,13 @@
     "restart_hint": "Hardware decoding, the boot intro and the status bar apply on the next launch",
     "backup_import_done": "Import finished. The previous configuration was saved to:\n{0}\nSome settings take effect after a restart.",
     "section_saves": "Game saves",
-    "save_backup": "Game save backup"
+    "save_backup": "Game save backup",
+    "pro_title": "Background playback & downloads",
+    "pro_not_installed": "Not installed",
+    "pro_awaiting_reboot": "Waiting for reboot",
+    "pro_running": "Running",
+    "pro_install_failed": "Could not write to the SD card — check free space and the write lock",
+    "pro_reboot_warn": "Written to the SD card. Background playback and downloads need a reboot first — the module only loads at boot."
   },
   "tv": {
     "loading": "Loading channels…",

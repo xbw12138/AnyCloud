@@ -225,6 +225,7 @@
     "loading": "加载中…",
     "unavailable": "当前构建不支持播放",
     "no_stream": "无法获取播放地址",
+    "loading_timeout": "这个地址读不动，换个清晰度试试",
     "error": "播放出错",
     "paused": "已暂停",
     "forward": "快进",
@@ -622,7 +623,13 @@
     "restart_hint": "硬件解码、启动动画与状态栏的改动将在下次启动应用后生效",
     "backup_import_done": "导入完成，原配置已备份到：\n{0}\n部分设置需重启应用后生效。",
     "section_saves": "游戏存档",
-    "save_backup": "游戏存档备份"
+    "save_backup": "游戏存档备份",
+    "pro_title": "后台播放与后台下载",
+    "pro_not_installed": "未安装",
+    "pro_awaiting_reboot": "待重启",
+    "pro_running": "运行中",
+    "pro_install_failed": "写入 SD 卡失败，检查剩余空间与写保护",
+    "pro_reboot_warn": "已写入 SD 卡。后台播放与后台下载要重启主机后才可用 —— 模块只能随开机加载。"
   },
   "tv": {
     "loading": "正在加载频道…",

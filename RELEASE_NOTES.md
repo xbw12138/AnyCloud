@@ -1,5 +1,24 @@
 # AnyCloud 更新说明
 
+## 2.7.6
+
+修夸克播放，并把「后台播放与后台下载」的 sysmodule 落进仓库 —— 入口这一版先收着。
+
+### 新增
+
+- **后台播放与后台下载 sysmodule**（`sysmodule/`，tid `00FF0000A53B5A58`）：ffmpeg 解码 + audout 出声、curl 下载带断点续传，app 按 HOME 被 suspend 之后它照常跑。**设置里的入口先收起来** —— 真机上完整版还崩在启动路径上（最小版能写日志，说明加载机制没问题），放出去只会让用户看见一个永远停在「未安装」的开关
+- **起播看门狗**：20 秒还没等到 `MPV_LOADED` 就换原始直链重试一次（转码流与原始直链走的是两组 CDN 边缘），再不行给一条看得见的错误「这个地址读不动，换个清晰度试试」，而不是无声转圈
+
+### 修复
+
+- **夸克直链打不开**（`END_FILE error code=-13`）：mpv 的 `http-header-fields` 是逗号分隔列表，而 Cookie 的值是 `a=b; c=d` 形状、会话 id 里完全可能带逗号。第一版用引号包值没用 —— mpv 在**看引号之前**就按原始逗号切了，切出两个 header，ffmpeg 发出畸形请求行。改成反斜杠转义才活得下来
+- **一直转圈**：`stream-lavf-o` 的 `reconnect=0` 是全局的（为修 SMB 的 4K reopen 崩溃加的），对夸克的一次性签名 https 直链也生效 —— TLS 半死后 ffmpeg 不重连、mpv 不超时、app 只等 `FILE_ERROR`，三方互等。改成按 URL 下发：http(s) 开重连（backoff 0/1/3 秒），`smb:` 保持不重连
+- **夸克 fmp4 转码流被误判成普通流**：HLS 判定只看 `.m3u8` / `.m3u` 后缀，而夸克声明的 `fmp4_av` 流不带这些后缀，会落进 120 MiB 的普通分支，而它本来就是分片取的流。现在 query 里出现 `m3u8` / `mpub` / `fmp4` 的都算 HLS
+
+### 注意
+
+- 内嵌的 sysmodule nsp 有 10 MB（ffmpeg 的静态 codec 表撑的，gc-sections 删不掉），`cloud.nro` 因此从 53 MB 涨到 63 MB
+
 ## 2.7.5
 
 新增**飞牛私有云**（fnOS）作为网盘源。它不是第三个实现：fnOS 没有给第三方准备长期有效的 HTTP token，文件浏览走它自带的 WebDAV（默认 5005），媒体库走 8005 上的 Emby/Jellyfin 兼容接口 —— 两条路 AnyCloud 都已经实现了，所以这一源是「预设好端口的 WebDAV 入口」。

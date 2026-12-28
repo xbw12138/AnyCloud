@@ -36,6 +36,7 @@
 #include "cloud/update_check.hpp"
 #include "cloud/util/archive_extract.hpp"
 #include "cloud/util/config_backup.hpp"
+#include "cloud/util/pro_util.hpp"
 #include "cloud/util/sd_share.hpp"
 #include "cloud/util/trace_log.hpp"
 #include "cpr/async.h"
@@ -543,6 +544,36 @@ void installDesktopIcon() {
         mini::InstallSD("romfs:/nsp_forwarder.nsp");
         appletRequestLaunchApplication(kForwarderTitleId, NULL);
     });
+    dialog->open();
+}
+
+/// 右侧那格显示 Pro 走到哪一步了。三种状态对用户是三件不同的事，所以分开说。
+std::string proStateValue() {
+    switch (proModuleState()) {
+        case ProModuleState::NotInstalled:
+            return brls::getStr("cloud/settings/pro_not_installed"_i18n);
+        case ProModuleState::Installed:
+            return brls::getStr("cloud/settings/pro_awaiting_reboot"_i18n);
+        case ProModuleState::Running:
+            return brls::getStr("cloud/settings/pro_running"_i18n);
+    }
+    return std::string();
+}
+
+void activatePro() {
+    if (proModuleState() == ProModuleState::Running) {
+        brls::Application::notify("cloud/settings/pro_running"_i18n);
+        return;
+    }
+    setProActivated(true);
+    if (!proInstallModule()) {
+        brls::Application::notify("cloud/settings/pro_install_failed"_i18n);
+        return;
+    }
+    // 模块只能随开机加载，所以写完卡必须重启才生效。
+    brls::Dialog* dialog = new brls::Dialog("cloud/settings/pro_reboot_warn"_i18n);
+    dialog->addButton("cloud/files/action/cancel"_i18n, []() {});
+    dialog->addButton("cloud/profile/ok"_i18n, []() {});
     dialog->open();
 }
 #endif
@@ -1065,6 +1096,21 @@ brls::View* SettingsPage::createContentView() {
     general->addView(new ActionRow("cloud/profile/desktop"_i18n, "", [] {
         installDesktopIcon();
     }));
+
+    // Pro 的两项能力都跑在 sysmodule 里，而模块只能随开机加载 —— 所以解锁、
+    // 安装、提示重启收成一次点击，右侧显示当前走到哪一步。
+    //
+    // 入口先收起来：sysmodule 在真机上还没跑通（完整版崩在启动路径上，最小版
+    // 能写日志），放出去只会让用户看见一个永远停在「未安装」的开关。等模块
+    // 能在设置里显示「运行中」之后把这里改回 true。
+    constexpr bool kProEntryVisible = false;
+    if (kProEntryVisible) {
+        general->addView(divider());
+        general->addView(new ActionRow("cloud/settings/pro_title"_i18n,
+                                       proStateValue(), [] {
+                                           activatePro();
+                                       }));
+    }
 #endif
 
     // Updates and the config backup are one-off maintenance actions, so they

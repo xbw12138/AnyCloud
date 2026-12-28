@@ -312,6 +312,7 @@ nxkit_add_app(cloud
         source/util/logo_cache.cpp
         source/util/media_order.cpp
         source/util/music_meta.cpp
+        source/util/pro_util.cpp
         source/util/range_relay.cpp
         source/util/save_backup.cpp
         source/util/sd_share.cpp

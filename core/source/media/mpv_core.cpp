@@ -283,12 +283,12 @@ void MPVCore::init() {
     // 4 路线程是 4K 稳定期的取值：2 线在 1080p60 上喂不出 60fps（每帧只有
     // 16.6ms，两线来不及解码就开始掉帧）。堆压力交给缓冲深度去平衡。
     mpv_set_option_string(mpv, "vd-lavc-threads", "4");
-    // The bridge is a local HTTP server and already retries failed SMB reads.
-    // mpv's default libavformat reconnect restarts the whole URL from byte 0
-    // when the stream is cut, and that reopen path is what crashed libavcodec
-    // on 4K files; a real failure should stop playback instead.
-    mpv_set_option_string(mpv, "stream-lavf-o",
-                          "reconnect=0,reconnect_streamed=0");
+    // Reconnect is applied per stream in startMpvStream(): the bridge is a
+    // local HTTP server that already retries failed SMB reads, and mpv's
+    // default libavformat reconnect restarts the whole URL from byte 0 when
+    // the stream is cut — that reopen path is what crashed libavcodec on 4K
+    // files. Netdisk links need the opposite (a half-dead TLS connection would
+    // otherwise leave ffmpeg waiting forever), so the value depends on the url.
     // This should fix random crash, but I don't know why.
     mpv_set_option_string(mpv, "opengl-glfinish", "yes");
     // On-device diagnostics: mpv logs end up next to the app config.

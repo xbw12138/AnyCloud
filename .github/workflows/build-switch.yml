@@ -17,6 +17,12 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Build sysmodule
+        run: |
+          docker run --rm -v "$PWD":/data devkitpro/devkita64:20251117 \
+            bash -c "export PATH=/opt/devkitpro/devkitA64/bin:/opt/devkitpro/tools/bin:\$PATH \
+              && cd /data/sysmodule && make -j4 && cp anycloud.nsp /data/resources/anycloud.nsp"
+
       - name: Build NRO
         run: |
           set +e
@@ -41,7 +47,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           cp build_switch/apps/cloud/cloud.nro cloud.nro
-          git add -f cloud.nro resources/nsp_forwarder.nsp
+          git add -f cloud.nro resources/nsp_forwarder.nsp resources/anycloud.nsp
           git commit -m "ci: add cloud.nro [skip ci]"
           git push
 

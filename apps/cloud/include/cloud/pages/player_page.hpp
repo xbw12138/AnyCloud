@@ -146,6 +146,12 @@ private:
     /// Writes the settings the user changed in this session to config.json.
     void storePlaybackSettings();
     void startUrl(const std::string& url, const std::string& headers = "");
+    /// mpv can sit in front of an unreadable first chunk without emitting any
+    /// event at all — no loaded, no error, just a spinner that never stops.
+    /// The watchdog turns that silence into either a retry or a visible error.
+    void armLoadingWatchdog();
+    void cancelLoadingWatchdog();
+    void onLoadingTimeout();
     /// Some drive links only answer bounded (<= 4 MB) range requests, which
     /// the demuxer cannot use: pull the file to a local cache in chunks and
     /// play that copy instead.
@@ -252,6 +258,11 @@ private:
     /// B on the audio page: the track is still playing, so ask whether it
     /// should keep going in the background or stop before the page closes.
     void exitWithChoice();
+#ifdef __SWITCH__
+    /// Pro 模块在跑时，把整张播放列表的直链交给模块，让它在 app 被 suspend
+    /// 之后接着放。解析是逐条异步的，全部回来后才写文件。
+    void handOverMusicToModule();
+#endif
 
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
 
@@ -301,6 +312,14 @@ private:
     int nextCountdown = 0;
     size_t nextTimer = 0;
     bool waitingNext = false;
+    /// Loading watchdog: how long the spinner may spin before we give up on
+    /// the current link. Long enough for a 4K file over a slow CDN to start,
+    /// short enough that the user sees an answer instead of a dead picture.
+    static constexpr size_t kLoadingWatchdogMs = 20 * 1000;
+    size_t loadingTimer = 0;
+    /// The transcoded streams live on another set of CDN edges than the raw
+    /// link, so one retry against the raw link is worth making.
+    bool triedOriginalLink = false;
     brls::Box* nextPanel = nullptr;
     brls::Label* nextNameLabel = nullptr;
     brls::Label* nextCountLabel = nullptr;

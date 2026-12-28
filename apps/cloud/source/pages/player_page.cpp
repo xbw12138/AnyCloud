@@ -5,6 +5,7 @@
 #include "cloud/pages/player_page.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -12,8 +13,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <random>
 #include <thread>
+#include <vector>
 
 #include <borealis/core/thread.hpp>
 #include <stb_image.h>
@@ -40,6 +43,7 @@ extern "C" char* fake_heap_end;
 #include "cloud/util/trace_log.hpp"
 #include "cloud/util/http_headers.hpp"
 #include "cloud/util/keep_awake.hpp"
+#include "cloud/util/pro_util.hpp"
 #include "cloud/util/live_asr.hpp"
 #include "cloud/util/media_order.hpp"
 #include "cloud/util/music_meta.hpp"
@@ -1369,6 +1373,10 @@ PlayerPage::PlayerPage(std::shared_ptr<DriveProvider> provider,
     // Report the console as playing media, otherwise the screen dims and the
     // system sleep timer eventually kicks in while the video keeps playing.
     cloud::keepAwake("player");
+    // 音频页打开即把模块的播放收回来：app 与模块各占一条音频输出，两边同时
+    // 出声会打架。用户回到播放页，就是要在这里听。
+    if (this->isAudio && cloud::proModulePlaysAudio())
+        cloud::proSendCommand("stop");
 #endif
 
 #ifdef NXKIT_WITH_MPV
@@ -1728,6 +1736,7 @@ PlayerPage::~PlayerPage() {
     *this->alive = false;
     this->stopLiveSubtitles();
     this->cancelNextCountdown();
+    this->cancelLoadingWatchdog();
     if (this->osdTimer) {
         brls::cancelDelay(this->osdTimer);
         this->osdTimer = 0;
@@ -1755,6 +1764,12 @@ PlayerPage::~PlayerPage() {
                 nxkit::MPVCore::instance().reset();
             }
             MusicSession::instance().clear();
+        } else if (cloud::proModuleAvailable()) {
+            // 交给模块：mpv 停掉，音频输出让给模块，这样按 HOME 之后还在放。
+            // 代价是循环与随机播放留在这里，模块只按列表顺序走。
+            nxkit::MPVCore::instance().stop();
+            MusicSession::instance().clear();
+            this->handOverMusicToModule();
         } else {
             MusicSession::instance().background(this->shuffle,
                                                 (int)this->loopMode);
@@ -2934,6 +2949,7 @@ void PlayerPage::startUrl(const std::string& url, const std::string& headers) {
     // applies the provider headers and starts the url.
     startMpvStream(url, headers);
     TraceLog::instance().add("player: startMpvStream done");
+    this->armLoadingWatchdog();
     // Captions follow every stream (re)load: a quality switch or software
     // fallback restarts the tap on the new url.
     if (this->liveSubtitles && !this->isAudio) this->startLiveSubtitles();
@@ -3110,6 +3126,7 @@ void PlayerPage::onMpvEvent(int event) {
         case MpvEventEnum::MPV_LOADED: {
             this->setStatus("");
             this->loadedOnce = true;
+            this->cancelLoadingWatchdog();
             auto& mpv = nxkit::MPVCore::instance();
             // 同一次播放里切换解码方式会重新 setUrl，加载事件因此不止一次。
             // 只要播放位置还没有回到续播点，就再跳一次，避免后面的重载把
@@ -3375,6 +3392,49 @@ void PlayerPage::setStatus(const std::string& text) {
         return;
     }
     if (this->stage) this->stage->setStatus(text);
+}
+
+void PlayerPage::armLoadingWatchdog() {
+    this->cancelLoadingWatchdog();
+    this->loadingTimer = brls::delay(
+        kLoadingWatchdogMs, [this, alive = this->alive] {
+            if (!*alive) return;
+            this->loadingTimer = 0;
+            this->onLoadingTimeout();
+        });
+}
+
+void PlayerPage::cancelLoadingWatchdog() {
+    if (this->loadingTimer) {
+        brls::cancelDelay(this->loadingTimer);
+        this->loadingTimer = 0;
+    }
+}
+
+/// mpv 在「连首块都读不到」的干等状态下既不报 loaded 也不报 error —— 它就是
+/// 不出事件。没有这个看门狗，画面会一直转圈，用户只能 home 出去。
+void PlayerPage::onLoadingTimeout() {
+    logDebug("player: loading watchdog fired '" + this->file.name + "'");
+    TraceLog::instance().add("player: loading watchdog fired");
+    ErrorLog::instance().write(
+        "player: loading timeout provider=" +
+        (this->provider ? this->provider->id() : std::string("none")) +
+        " url=" + this->lastUrl);
+
+    // 直链是带签名的一次性链接，TLS 半死后 ffmpeg 不会重连（stream-lavf-o 关
+    // 了 reconnect，那是为 SMB 的 reopen 崩溃加的）。换成原始直链再试一次：
+    // 转码流走的是另一组 CDN，绕开刚才那条死掉的路。
+    if (!this->triedOriginalLink && this->streams.size() > 1) {
+        this->triedOriginalLink = true;
+        logDebug("player: watchdog retrying with the original link");
+        TraceLog::instance().add("player: watchdog retry original link");
+        this->setStatus("cloud/player/loading"_i18n);
+        this->playOriginal();
+        return;
+    }
+
+    this->setStatus("cloud/player/loading_timeout"_i18n);
+    this->showOsd(false);
 }
 
 void PlayerPage::loadTrackDetails() {
@@ -4437,6 +4497,51 @@ bool PlayerPage::savePosition() {
     return false;
 #endif
 }
+
+#ifdef __SWITCH__
+/// 把整张播放列表的直链解析出来交给模块。模块自带解码，要的是直链而不是
+/// DriveFile；解析不出来的条目直接丢掉，剩下能放的按原顺序递过去。
+///
+/// 当前这首排到最前面，模块就不必理解索引 —— 它的播放列表是纯文本，一行一条。
+void PlayerPage::handOverMusicToModule() {
+    auto provider = this->provider;
+    if (!provider) return;
+
+    std::vector<DriveFile> files = this->playlist;
+    if (files.empty()) return;
+
+    auto pending = std::make_shared<std::atomic<size_t>>(files.size());
+    auto urls = std::make_shared<std::vector<std::string>>(files.size());
+    const size_t currentIndex = this->playlistIndex;
+
+    for (size_t i = 0; i < files.size(); i++) {
+        provider->downloadInfo(
+            files[i].id,
+            [pending, urls, i, currentIndex](const std::string& url,
+                                             const std::string&,
+                                             const std::string& error) {
+                if (!error.empty() && !url.empty())
+                    (*urls)[i] = url;
+                if (--(*pending) != 0)
+                    return;
+
+                std::vector<std::string> playable;
+                if (currentIndex < urls->size() &&
+                    !(*urls)[currentIndex].empty())
+                    playable.push_back((*urls)[currentIndex]);
+                for (size_t j = 0; j < urls->size(); j++) {
+                    if (j == currentIndex || (*urls)[j].empty())
+                        continue;
+                    playable.push_back((*urls)[j]);
+                }
+                if (playable.empty()) return;
+
+                cloud::proSetPlaylist(playable);
+                cloud::proSendCommand("play");
+            });
+    }
+}
+#endif
 
 void PlayerPage::exitWithChoice() {
     bool running = false;

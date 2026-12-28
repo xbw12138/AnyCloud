@@ -32,6 +32,7 @@
 #include "cloud/drive/drive_manager.hpp"
 #include "cloud/util/error_log.hpp"
 #include "cloud/util/keep_awake.hpp"
+#include "cloud/util/pro_util.hpp"
 #include "nxkit/http_client.hpp"
 #include "nxkit/paths.hpp"
 
@@ -1314,6 +1315,14 @@ void DownloadManager::launch(const std::shared_ptr<TaskState>& state) {
                 state->state = DownloadState::Running;
             }
 
+            // Pro 在跑就交给模块：它不在 app 的生命周期里，app 按 HOME 被
+            // suspend 之后下载照走。
+            if (proModuleAvailable()) {
+                DownloadManager::instance().launchInModule(state, url, headers,
+                                                           path);
+                return;
+            }
+
             cpr::async([state, url, headers, path, dir, name] {
                 std::string dest = path;
                 // Everything lands in "<name>.part" and is renamed on success:
@@ -1563,6 +1572,60 @@ void DownloadManager::launch(const std::shared_ptr<TaskState>& state) {
                 }
             });
         });
+}
+
+void DownloadManager::launchInModule(const std::shared_ptr<TaskState>& state,
+                                     const std::string& url,
+                                     const std::string& headers,
+                                     const std::string& path) {
+    std::vector<std::string> headerList;
+    if (!headers.empty())
+        headerList.push_back(headers);
+
+    // token 变化即视为新任务：重试、续传、换目的地都要让模块看见变化。
+    const long token = (long)std::chrono::steady_clock::now().time_since_epoch()
+                           .count();
+    proRequestDownload(std::to_string(state->id), url, path, headerList, token);
+
+    // 轮询要挂在 UI 线程上：brls::delay 的回调由它派发，而这个回调是从
+    // downloadInfo 的工作线程进来的。
+    brls::sync([this, state] { this->pollModuleTask(state); });
+}
+
+void DownloadManager::pollModuleTask(const std::shared_ptr<TaskState>& state) {
+    const std::string id = std::to_string(state->id);
+
+    if (state->cancelled.load()) {
+        proCancelDownload(id);
+        this->update(state, [](TaskState& task) {
+            task.state = DownloadState::Cancelled;
+        });
+        return;
+    }
+
+    const ProDownloadProgress progress = proDownloadProgress(id);
+    if (progress.valid && !progress.state.empty()) {
+        this->update(state, [&](TaskState& task) {
+            task.received = (uint64_t)progress.received;
+            if (progress.total > 0)
+                task.total = (uint64_t)progress.total;
+            if (progress.state == "done") {
+                task.state = DownloadState::Done;
+            } else if (progress.state == "error") {
+                task.state = DownloadState::Failed;
+                task.error = progress.error.empty() ? "download failed"
+                                                    : progress.error;
+            } else if (progress.state == "cancelled") {
+                task.state = DownloadState::Cancelled;
+            } else {
+                task.state = DownloadState::Running;
+            }
+        });
+        if (state->state != DownloadState::Running)
+            return;
+    }
+
+    brls::delay(500, [this, state] { this->pollModuleTask(state); });
 }
 
 void DownloadManager::retry(uint64_t id) {
