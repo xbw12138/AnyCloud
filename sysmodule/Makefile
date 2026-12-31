@@ -1,5 +1,5 @@
 #---------------------------------------------------------------------------------
-# AnyCloud Pro sysmodule：后台下载 + 后台播放音乐。
+# AnyCloud Pro sysmodule：后台下载。
 #
 # 必须在 devkitPro 容器里编（scripts/build_sysmodule.sh）：本机 /opt/devkitpro 的
 # libcurl.a 没带 TLS（nm 里找不到 SSL_ / mbedtls_ 符号），而夸克 / 115 / 百度全是
@@ -36,14 +36,25 @@ ASFLAGS	:=	-g $(ARCH)
 LDFLAGS	=	-specs=$(DEVKITPRO)/libnx/switch.specs $(ARCH) \
 			-Wl,-Map,$(notdir $*.map) -Wl,--gc-sections
 
-# ffmpeg 的三个库连带它们各自的依赖，交给 pkg-config 展开，别在这里手抄一遍
+# ffmpeg 的库连带它们各自的依赖，交给 pkg-config 展开，别在这里手抄一遍。
 PKG_CONFIG := $(DEVKITPRO)/portlibs/switch/bin/aarch64-none-elf-pkg-config
 FFLAGS	:=	$(shell $(PKG_CONFIG) --cflags libavformat libavcodec libswresample 2>/dev/null)
 FLIBS	:=	$(shell $(PKG_CONFIG) --libs libavformat libavcodec libswresample 2>/dev/null)
 
 # -lnx 放最后：ffmpeg 的 nvtegra 硬件路径要 nvMapCreate / mmuRequestGet 这些
 # 符号，它们由 libnx 提供，链接顺序反了就是 undefined reference。
+#
+# 默认不链 ffmpeg：真机上带上它的完整版（10 MB）在 boot2 阶段就崩，一行日志都
+# 写不出来；去掉之后 416 KB 能完整跑完启动链。分界就在镜像大小上 —— libavformat
+# 一进去就连带拉进 avcodec / avutil / swresample 共 9.5 MB，而 boot2 映射不下
+# 这么大的 text/data 段。WITH_FFMPEG=1 留给以后拆第二个模块时用。
+LIBS	:= -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz -lnx
+
+ifdef WITH_FFMPEG
 LIBS	:= -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz $(FLIBS) -lnx
+else
+CFLAGS	+= -DANYCLOUD_NO_FFMPEG
+endif
 
 LIBDIRS	:= $(PORTLIBS) $(LIBNX)
 

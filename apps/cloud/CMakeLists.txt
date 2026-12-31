@@ -266,6 +266,7 @@ nxkit_add_app(cloud
         source/pages/downloads_page.cpp
         source/pages/local_dir_page.cpp
         source/pages/local_file_picker.cpp
+        source/pages/pro_code_page.cpp
         source/pages/sd_file_page.cpp
         source/pages/save_backup_page.cpp
         source/pages/screenshot_page.cpp

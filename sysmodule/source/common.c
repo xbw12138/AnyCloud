@@ -9,6 +9,9 @@
 
 static Result g_fsInitResult;
 static FsFileSystem g_fs;
+/// 工作线程那一份，见 workerFs()。
+static FsFileSystem g_workerFs;
+static bool g_workerFsOpened;
 static Mutex g_logMutex;
 static bool g_logMutexReady;
 
@@ -43,7 +46,9 @@ out:
 }
 
 void sdLog(const char* text) {
-    char buf[256];
+    // 夸克的直链有三百多字节，256 的缓冲会把 URL 拦腰截断 —— 日志里正好要看的
+    // 就是被截掉的那段（签名与 query）。
+    char buf[1024];
     size_t n = strlen(text);
     if (n > sizeof(buf) - 2)
         n = sizeof(buf) - 2;
@@ -132,7 +137,7 @@ const char* findValue(const char* text, const char* key) {
     return NULL;
 }
 
-bool ensureDirectory(const char* path) {
+bool ensureDirectory(FsFileSystem* fs, const char* path) {
     char buf[256];
     size_t len = strlen(path);
     if (len >= sizeof(buf))
@@ -144,8 +149,8 @@ bool ensureDirectory(const char* path) {
             continue;
         buf[i] = '\0';
         FsDirEntryType type;
-        if (R_FAILED(fsFsGetEntryType(&g_fs, buf, &type))) {
-            if (R_FAILED(fsFsCreateDirectory(&g_fs, buf)))
+        if (R_FAILED(fsFsGetEntryType(fs, buf, &type))) {
+            if (R_FAILED(fsFsCreateDirectory(fs, buf)))
                 return false;
         }
         buf[i] = '/';
@@ -154,8 +159,8 @@ bool ensureDirectory(const char* path) {
     // 最后一段也得建：上面的循环只在前缀的 '/' 上动手，以叶子结尾的路径
     // （"/anycloud" 自己）永远建不出来。
     FsDirEntryType type;
-    if (R_FAILED(fsFsGetEntryType(&g_fs, buf, &type)) &&
-        R_FAILED(fsFsCreateDirectory(&g_fs, buf)))
+    if (R_FAILED(fsFsGetEntryType(fs, buf, &type)) &&
+        R_FAILED(fsFsCreateDirectory(fs, buf)))
         return false;
     return true;
 }
@@ -165,10 +170,25 @@ void commonInitFs(void) {
     g_logMutexReady = true;
 
     g_fsInitResult = fsOpenSdCardFileSystem(&g_fs);
-    if (R_SUCCEEDED(g_fsInitResult))
-        ensureDirectory(ANYCLOUD_DIR);
+    if (R_SUCCEEDED(g_fsInitResult)) {
+        ensureDirectory(&g_fs, ANYCLOUD_DIR);
+        // curl 用 newlib 的 stdio（fopen）读 CA 包，而 stdio 认的是挂载点名字
+        // "sdmc:"，不是 fsFs* 那套路径。不挂这一份，fopen("/anycloud/cacert.pem")
+        // 就打不开 —— module.log / .state / .req 都走 fsFs*，所以它们一直正常，
+        // 只有 curl 的 TLS 验证踩空，报 CURLE_SSL_CACERT_BADFILE。
+        fsdevMountSdmc();
+    }
 }
 
 FsFileSystem* cloudFs(void) {
     return R_SUCCEEDED(g_fsInitResult) ? &g_fs : NULL;
+}
+
+FsFileSystem* workerFs(void) {
+    // 下载的工作线程单独开一份句柄。之前两个线程共用这一份，主线程在下载进行中
+    // 新建 .state 就是那条唯一失败的路（同一线程写 heartbeat 一直正常）—— 具体
+    // 是哪一步打架没能定下来，拆开句柄之后不必再猜。
+    if (!g_workerFsOpened)
+        g_workerFsOpened = R_SUCCEEDED(fsOpenSdCardFileSystem(&g_workerFs));
+    return g_workerFsOpened ? &g_workerFs : &g_fs;
 }

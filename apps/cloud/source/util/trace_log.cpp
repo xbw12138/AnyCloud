@@ -11,6 +11,7 @@
 #include <ctime>
 #include <fstream>
 #include <iterator>
+#include <vector>
 
 #include "nxkit/paths.hpp"
 
@@ -47,24 +48,67 @@ TraceLog& TraceLog::instance() {
 
 void TraceLog::add(const std::string& event) {
     if (event.empty()) return;
-    std::lock_guard<std::mutex> lock(this->mutex);
     std::string line = clockText();
     line += ' ';
     line += event;
     if (line.size() > 480) line.resize(480);
-    this->lines.push_back(line);
-    while (this->lines.size() > kMaxLines) this->lines.pop_front();
+    {
+        std::lock_guard<std::mutex> lock(this->mutex);
+        this->lines.push_back(line);
+        while (this->lines.size() > kMaxLines) this->lines.pop_front();
+        this->pending.push_back(line);
+        if (!this->workerStarted) {
+            this->workerStarted = true;
+            this->worker = std::thread([this] { this->workerLoop(); });
+        }
+    }
+    this->drained.notify_one();
+}
 
-    // Write through. A native crash never reaches flush(), so everything the
-    // ring held dies with the process and the crash report is all that is
-    // left — and its stack is full of slots reused by earlier, deeper calls.
-    // Appending as we go leaves the last few steps on the card.
-    nxkit::ensureDataDirectory();
-    FILE* file = fopen(tracePath().c_str(), "ab");
-    if (!file) return;
-    fwrite(line.data(), 1, line.size(), file);
-    fputc('\n', file);
-    fclose(file);
+/// Writes whatever add() queued, in batches, off the UI thread.
+///
+/// add() used to write through: every breadcrumb was an fopen+fwrite+fclose on
+/// the card, on the UI thread. While a download runs the card is saturated by
+/// the sysmodule's 4 KB writes, so that one IO could take seconds — and it
+/// stopped the whole main loop with it ("按 home 卡住"、"切回前台阻塞" 都是这
+/// 个). Batching here keeps the UI thread off the card entirely; the ring still
+/// holds everything for flush(), so a native crash loses at most the lines the
+/// worker had not drained yet.
+void TraceLog::workerLoop() {
+    for (;;) {
+        std::vector<std::string> batch;
+        {
+            std::unique_lock<std::mutex> lock(this->mutex);
+            this->drained.wait(lock, [this] {
+                return !this->pending.empty() || this->stopping;
+            });
+            if (this->stopping && this->pending.empty())
+                return;
+            batch.assign(this->pending.begin(), this->pending.end());
+            this->pending.clear();
+        }
+        nxkit::ensureDataDirectory();
+        FILE* file = fopen(tracePath().c_str(), "ab");
+        if (!file) continue;
+        for (const auto& line : batch) {
+            fwrite(line.data(), 1, line.size(), file);
+            fputc('\n', file);
+        }
+        fclose(file);
+    }
+}
+
+TraceLog::~TraceLog() {
+    // instance() 是函数局部静态量，它的析构跑在 main 之后。worker 线程那时还
+    // joinable —— 析构一个 joinable 的 std::thread 就是 std::terminate。真机上
+    // 「退出应用崩溃」的 trace 最后一行正是 std::terminate，就死在这里。
+    {
+        std::lock_guard<std::mutex> lock(this->mutex);
+        this->stopping = true;
+    }
+    this->drained.notify_one();
+    if (this->worker.joinable())
+        this->worker.join();
 }
 
 void TraceLog::flush(const std::string& reason) {

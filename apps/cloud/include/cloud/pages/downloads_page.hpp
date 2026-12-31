@@ -18,7 +18,11 @@ namespace cloud {
 
 class DownloadPage : public brls::Box {
 public:
-    DownloadPage();
+    /// The tab instance caps the finished list at kMaxFinishedRows and ends
+    /// with a 查看全部 entry; the pushed one shows every record with the same
+    /// row layout. Same class on purpose: the rows, their actions and their
+    /// styling all come from here, so the two pages cannot drift apart.
+    explicit DownloadPage(bool showAllFinished = false);
     ~DownloadPage() override;
 
     /// Called by the refresh timer; also used right after construction.
@@ -27,6 +31,12 @@ public:
     /// Puts the cursor on the first task, so jumping here from a "download to"
     /// action lands on the list instead of the sidebar.
     void focusFirstRow();
+
+    /// True when the refresh timer should redraw this page. Everything is idle
+    /// except for that timer's own tick when no task is running — refreshing
+    /// anyway meant re-laying-out every row twice a second forever, empty list
+    /// or not.
+    bool worthRefreshing() const;
 
 private:
     struct Row {
@@ -40,10 +50,19 @@ private:
         /// Progress track; null for compact finished rows.
         brls::View* bar = nullptr;
         DownloadState state = DownloadState::Queued;
+        /// Which section this row was built into. 重试 moves a task from 已结束
+        /// to 进行中 (or back), and only rebuild() moves the row — updateRow()
+        /// syncs row.state but not the row's position, so comparing state alone
+        /// would let a misplaced row live forever.
+        bool activeSection = false;
         uint64_t lastBytes = 0;
         uint64_t lastMs = 0;
         /// Smoothed transfer rate in bytes per second.
         double speed = 0.0;
+        /// What the two labels were last told to show, so an unchanged tick can
+        /// skip setText() (and the relayout it forces).
+        std::string lastHeadline;
+        std::string lastDetail;
     };
 
     brls::Box* buildSelectBar();
@@ -87,8 +106,20 @@ private:
     brls::Label* selectText = nullptr;
     /// Right-aligned summary inside the "active" section header.
     brls::Label* activeSummary = nullptr;
+    /// Same change-detection cache as Row::lastHeadline, for the summary.
+    std::string lastSummary;
     std::vector<Row> rows;
     std::vector<DownloadTask> latest;
+    /// Whether this instance lists every finished record instead of capping
+    /// them. Set by the 查看全部 entry, which pushes a second instance.
+    bool showAllFinished = false;
+    /// The trailing 展开 / 收起 row, kept so rebuild() can hand the focus back
+    /// to it instead of jumping to the top of the list.
+    brls::Box* moreCard = nullptr;
+    /// How many tasks the last rebuild() was made from. The refresh timer and
+    /// worthRefreshing() compare against this, not against rows.size(): with
+    /// the finished list capped the two differ on purpose.
+    size_t expectedTasks = 0;
     std::vector<uint64_t> selected;
     bool selecting = false;
     /// False until the first rebuild; lets the initial refresh build the

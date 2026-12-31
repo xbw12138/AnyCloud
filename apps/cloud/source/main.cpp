@@ -48,6 +48,7 @@ extern "C" struct hostent* __wrap_gethostbyname(const char* name) {
 #include "cloud/main_activity.hpp"
 #include "cloud/pages/login_page.hpp"
 #include "cloud/util/error_log.hpp"
+#include "cloud/util/keep_awake.hpp"
 #include "cloud/util/sd_share.hpp"
 #include "cloud/util/trace_log.hpp"
 #include "nxkit/app.hpp"
@@ -162,12 +163,25 @@ int main(int argc, char** argv) {
         nxkit::MPVCore::INMEMORY_CACHE = 10;
 #endif
         cloud::ErrorLog::instance().beginSession(NXKIT_APP_VERSION);
+        {
+            // 常驻的一把防息屏锁：只要 app 在前台就不许息屏，跟在哪一页无关。
+            // 播放与传输那两把锁走的是同一张引用计数表，这把让表永远不为空，
+            // 于是 releaseAwake 再怎么算 active 都是 true。
+            //
+            // Switch 上 disableScreenDimming 落到 appletSetMediaPlaybackState，
+            // 是进程级的一个开关而不是每个持有者一份 —— 所以这里只需加一把，
+            // 不需要在每页各加一把。
+            cloud::keepAwake("foreground");
+        }
         cloud::DriveManager::instance().init();
         {
             // Close the LAN sockets while the platform is still alive: leaving
             // accept()/recv() blocked makes libnx's socketExit hang and the
             // console stops at a black screen after quitting.
             brls::Application::getExitEvent()->subscribe([] {
+                // 面包屑：退出走到这儿之后还要拆 activity、join 线程池。真机上
+                // 「按 X 关应用转很久的圈」如果卡在那之后，日志里就会停在这一行。
+                cloud::TraceLog::instance().add("quit: exit event");
                 cloud::SmbBridge::instance().stop();
                 cloud::SdShare::instance().stop();
             });
@@ -222,7 +236,20 @@ int main(int argc, char** argv) {
         return new cloud::MainActivity();
     };
 
+    // 给主循环设一个帧率上限。
+    //
+    // borealis 在 Switch 上的 mainLoopIteration() 只处理输入就返回，不等同步；
+    // limitedFrameTime 又是 0，于是这条循环在 focused 的时候会一直全速跑 ——
+    // 一帧 3 ms 就照这个速度渲三百帧，CPU 与 GPU 全耗在没人看的重复绘制上，
+    // 表现出来就是「什么都没干也很卡」。封顶 60 fps（掌机屏幕的刷新率）之后，
+    // 多出来的时间还给系统。
+    //
+    // 放在 runApp 之前是安全的：setLimitedFPS 只是写一个静态成员，而 init()
+    // 不会去动它。
+    brls::Application::setLimitedFPS(60);
+
     const int result = nxkit::runApp(config);
+    cloud::TraceLog::instance().add("quit: runApp returned");
     cloud::ErrorLog::instance().endSession();
     return result;
 }

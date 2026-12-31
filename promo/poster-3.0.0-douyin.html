@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>AnyCloud 3.0.0 · 抖音竖版海报</title>
+<style>
+  :root {
+    --joy-red: #cb2b29;
+    --joy-blue: #00c3e3;
+    --bg-top: #02042a;
+    --bg-mid: #0e2146;
+    --bg-bot: #061022;
+    --ink: #ffffff;
+    --ink-dim: rgba(255, 255, 255, .62);
+    --card: rgba(255, 255, 255, .07);
+    --card-line: rgba(255, 255, 255, .14);
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  html, body {
+    width: 1440px;
+    height: 2560px;
+    background: var(--bg-top);
+    font-family: "PingFang SC", "Hiragino Sans GB", "Heiti SC", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    position: relative;
+    overflow: hidden;
+    background:
+      radial-gradient(120% 60% at 12% -6%, rgba(203, 43, 41, .30) 0%, rgba(203, 43, 41, 0) 58%),
+      radial-gradient(110% 55% at 92% 6%, rgba(0, 195, 227, .26) 0%, rgba(0, 195, 227, 0) 56%),
+      linear-gradient(170deg, var(--bg-top) 0%, var(--bg-mid) 52%, var(--bg-bot) 100%);
+  }
+
+  /* ---------- 背景装饰 ---------- */
+  .glow {
+    position: absolute;
+    border-radius: 50%;
+    filter: blur(90px);
+    pointer-events: none;
+  }
+  .glow.a { width: 720px; height: 720px; top: -180px; left: -200px; background: rgba(203, 43, 41, .34); }
+  .glow.b { width: 620px; height: 620px; top: 240px; right: -220px; background: rgba(0, 195, 227, .28); }
+  .glow.c { width: 900px; height: 900px; bottom: -380px; left: 22%; background: rgba(63, 94, 251, .24); }
+
+  .grid {
+    position: absolute;
+    inset: 0;
+    background-image:
+      linear-gradient(rgba(255, 255, 255, .045) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, .045) 1px, transparent 1px);
+    background-size: 120px 120px;
+    mask-image: radial-gradient(75% 55% at 50% 34%, #000 0%, transparent 78%);
+    -webkit-mask-image: radial-gradient(75% 55% at 50% 34%, #000 0%, transparent 78%);
+  }
+
+  /* ---------- 页头 ---------- */
+  .head {
+    position: relative;
+    padding: 88px 96px 0;
+    text-align: center;
+  }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 14px;
+    padding: 15px 32px;
+    border: 1px solid var(--card-line);
+    border-radius: 999px;
+    background: var(--card);
+    color: var(--ink);
+    font-size: 29px;
+    font-weight: 600;
+    letter-spacing: .06em;
+    backdrop-filter: blur(6px);
+  }
+  .badge i {
+    width: 14px; height: 14px; border-radius: 50%;
+    background: var(--joy-blue);
+    box-shadow: 0 0 18px var(--joy-blue);
+  }
+
+  .title {
+    margin-top: 30px;
+    font-size: 152px;
+    font-weight: 800;
+    line-height: .96;
+    letter-spacing: -.02em;
+    background: linear-gradient(180deg, #ffffff 0%, #cfe4ff 58%, #7fb6e8 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    filter: drop-shadow(0 18px 46px rgba(0, 0, 0, .45));
+  }
+
+  .subtitle {
+    margin-top: 22px;
+    font-size: 56px;
+    font-weight: 800;
+    letter-spacing: .04em;
+    background: linear-gradient(96deg, #ffffff 0%, #bff3ff 42%, #4fd8f2 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    filter: drop-shadow(0 12px 32px rgba(0, 195, 227, .30));
+  }
+
+  /* ---------- 支持的网盘 ---------- */
+  .chips {
+    margin-top: 20px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 14px;
+  }
+  .chip {
+    padding: 12px 24px;
+    border: 1px solid var(--card-line);
+    border-radius: 999px;
+    background: var(--card);
+    color: var(--ink-dim);
+    font-size: 25px;
+    font-weight: 600;
+    letter-spacing: .04em;
+  }
+  .chip.hot {
+    border-color: transparent;
+    background: linear-gradient(135deg, #8df2ff 0%, var(--joy-blue) 100%);
+    color: #02121f;
+    font-weight: 800;
+    box-shadow: 0 14px 34px rgba(0, 195, 227, .38);
+  }
+
+  .version {
+    display: inline-block;
+    margin-top: 24px;
+    padding: 15px 38px;
+    border-radius: 18px;
+    background: linear-gradient(135deg, var(--joy-red) 0%, #ff6b5e 100%);
+    color: #fff;
+    font-size: 44px;
+    font-weight: 800;
+    letter-spacing: .04em;
+    box-shadow: 0 20px 50px rgba(203, 43, 41, .40);
+  }
+
+  /* ---------- 本版更新 ---------- */
+  .features {
+    position: relative;
+    margin: 26px 96px 0;
+    display: grid;
+    gap: 14px;
+  }
+
+  .card {
+    display: flex;
+    align-items: center;
+    gap: 28px;
+    padding: 22px 36px;
+    border: 1px solid var(--card-line);
+    border-radius: 34px;
+    background: linear-gradient(160deg, rgba(255, 255, 255, .10) 0%, rgba(255, 255, 255, .04) 100%);
+    backdrop-filter: blur(8px);
+  }
+
+  .card .num {
+    flex: none;
+    width: 88px; height: 88px;
+    display: grid; place-items: center;
+    border-radius: 26px;
+    font-size: 36px;
+    font-weight: 800;
+    color: #fff;
+  }
+  .card:nth-child(1) .num { background: linear-gradient(140deg, #00c3e3, #0a7ea4); box-shadow: 0 12px 30px rgba(0, 195, 227, .34); }
+  .card:nth-child(2) .num { background: linear-gradient(140deg, #ff6b5e, #cb2b29); box-shadow: 0 12px 30px rgba(203, 43, 41, .34); }
+  .card:nth-child(3) .num { background: linear-gradient(140deg, #7c8cff, #4353c9); box-shadow: 0 12px 30px rgba(90, 110, 240, .34); }
+  .card:nth-child(4) .num { background: linear-gradient(140deg, #43d69a, #0d7a52); box-shadow: 0 12px 30px rgba(47, 200, 140, .32); }
+
+  .card h3 {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    font-size: 46px;
+    font-weight: 700;
+    color: var(--ink);
+    letter-spacing: .02em;
+  }
+  .card h3 .new {
+    flex: none;
+    padding: 6px 16px;
+    border-radius: 999px;
+    background: linear-gradient(135deg, #8df2ff 0%, var(--joy-blue) 100%);
+    color: #02121f;
+    font-size: 21px;
+    font-weight: 800;
+    letter-spacing: .12em;
+  }
+  .card p {
+    margin-top: 13px;
+    font-size: 30px;
+    line-height: 1.5;
+    color: var(--ink-dim);
+  }
+  .card p b {
+    color: #ffd9d5;
+    font-weight: 700;
+  }
+
+  /* ---------- 近三版亮点 ---------- */
+  .recent {
+    position: relative;
+    margin: 16px 96px 0;
+  }
+  .recent .label {
+    font-size: 28px;
+    color: var(--ink-dim);
+    letter-spacing: .22em;
+    text-align: center;
+  }
+  .rows {
+    margin-top: 18px;
+    display: grid;
+    gap: 12px;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 26px;
+    padding: 18px 32px;
+    border: 1px solid var(--card-line);
+    border-radius: 26px;
+    background: var(--card);
+  }
+  .row .v {
+    flex: none;
+    padding: 10px 22px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, .10);
+    border: 1px solid var(--card-line);
+    color: var(--ink);
+    font-size: 27px;
+    font-weight: 700;
+  }
+  .row .t {
+    font-size: 27px;
+    color: var(--ink-dim);
+    line-height: 1.45;
+  }
+  .row .t b { color: var(--ink); font-weight: 700; }
+
+  /* ---------- 页脚 ---------- */
+  .foot {
+    position: absolute;
+    left: 0; right: 0; bottom: 0;
+    padding: 0 96px 88px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 48px;
+  }
+
+  .qr {
+    flex: none;
+    width: 250px; height: 373px;
+    border-radius: 26px;
+    background: #fff;
+    padding: 14px;
+    box-shadow: 0 22px 60px rgba(0, 0, 0, .45);
+  }
+  .qr img { width: 100%; height: 100%; object-fit: contain; display: block; }
+
+  .foot-text { text-align: left; }
+  .foot-text .follow {
+    font-size: 38px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+  .foot-text .name {
+    margin-top: 16px;
+    font-size: 58px;
+    font-weight: 800;
+    background: linear-gradient(90deg, #ffffff, #9fe4f5);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .foot-text .hint {
+    margin-top: 18px;
+    font-size: 29px;
+    color: var(--ink-dim);
+    line-height: 1.5;
+  }
+</style>
+</head>
+<body>
+  <div class="glow a"></div>
+  <div class="glow b"></div>
+  <div class="glow c"></div>
+  <div class="grid"></div>
+
+  <header class="head">
+    <div class="badge"><i></i>NINTENDO SWITCH 云盘客户端</div>
+    <h1 class="title">AnyCloud</h1>
+    <p class="subtitle">退出照样下 —— 后台下载来了</p>
+    <div class="chips">
+      <span class="chip">夸克</span>
+      <span class="chip">阿里云盘</span>
+      <span class="chip">115</span>
+      <span class="chip">百度网盘</span>
+      <span class="chip">天翼云盘</span>
+      <span class="chip">SMB</span>
+      <span class="chip">WebDAV</span>
+      <span class="chip hot">飞牛私有云</span>
+    </div>
+    <div class="version">v3.0.0</div>
+  </header>
+
+  <section class="features">
+    <div class="card">
+      <div class="num">01</div>
+      <div>
+        <h3>后台下载<span class="new">NEW</span></h3>
+        <p>设置里一键装卸 sysmodule，<b>app 退到后台、锁屏都照下</b></p>
+      </div>
+    </div>
+    <div class="card">
+      <div class="num">02</div>
+      <div>
+        <h3>授权码解锁<span class="new">NEW</span></h3>
+        <p>后台生成，<b>一个码绑一台设备</b>；扫码进群领，授权只记一次</p>
+      </div>
+    </div>
+    <div class="card">
+      <div class="num">03</div>
+      <div>
+        <h3>Tesla 下载面板<span class="new">NEW</span></h3>
+        <p>app 挂起后用 Tesla 菜单看进度，<b>只做展示、不清记录</b></p>
+      </div>
+    </div>
+    <div class="card">
+      <div class="num">04</div>
+      <div>
+        <h3>下载这条线修干净了</h3>
+        <p>断点续传、中断可重试、<b>总大小不再越下越小</b>、超 64 项不再干等</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="recent">
+    <div class="label">近 三 版 亮 点</div>
+    <div class="rows">
+      <div class="row">
+        <div class="v">3.0.0</div>
+        <div class="t">放开<b>后台下载</b>：授权码解锁 + Tesla 面板，锁屏也照下</div>
+      </div>
+      <div class="row">
+        <div class="v">2.7.6</div>
+        <div class="t">修夸克播放三处（直链打不开 / 一直转圈 / 转码流误判）</div>
+      </div>
+      <div class="row">
+        <div class="v">2.7.5</div>
+        <div class="t">接入<b>飞牛私有云</b>，NAS 上的片子直接在 Switch 上播</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="recent">
+    <div class="label">还 修 了 这 些</div>
+    <div class="rows">
+      <div class="row">
+        <div class="t">退出崩溃：日志线程在 main 之后析构；<b>进度到 100% 还在涨</b>：写回调没在末尾截停</div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="foot">
+    <div class="foot-text">
+      <div class="follow">抖音扫码关注</div>
+      <div class="name">爱柯基</div>
+      <div class="hint">真机演示 · 版本更新 · 使用技巧<br>抖音号 40054844563</div>
+    </div>
+    <div class="qr"><img src="douyin-qr.png" alt="抖音二维码"></div>
+  </footer>
+</body>
+</html>

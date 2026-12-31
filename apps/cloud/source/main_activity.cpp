@@ -4,7 +4,11 @@
 
 #include "cloud/main_activity.hpp"
 
+#include "cloud/util/keep_awake.hpp"
+
 #include <cpr/async.h>
+
+#include <chrono>
 
 #include <cstdlib>
 #include <ctime>
@@ -31,6 +35,7 @@
 #include "cloud/util/book_library.hpp"
 #include "cloud/util/sd_share.hpp"
 #include "cloud/util/time_sync.hpp"
+#include "cloud/util/trace_log.hpp"
 #include "nxkit/config.hpp"
 #include "nxkit/ui/auto_tab_frame.hpp"
 
@@ -268,10 +273,10 @@ static AutoSidebarItem* addTab(AutoTabFrame* tabs, const std::string& label,
 }
 
 bool recentTabWanted() {
-    for (const RecentItem& item : RecentStore::instance().items())
-        if (item.file.mediaKind() == MediaKind::Video) return true;
-    if (!ListeningStore::instance().albums().empty()) return true;
-    return !BookLibrary::instance().snapshot().empty();
+    // 这个每秒问一次，所以只取 bool，不整份拷贝三个库 —— 书架那个就有 120 KB。
+    if (RecentStore::instance().hasVideo()) return true;
+    if (ListeningStore::instance().hasAlbums()) return true;
+    return !BookLibrary::instance().empty();
 }
 
 bool favoritesTabWanted() {
@@ -339,6 +344,25 @@ void scheduleHistoryTabRefresh() {
     });
 }
 
+void MainActivity::onResume() {
+    brls::Activity::onResume();
+    // 回来就把防息屏锁拿回去：挂起期间放开过（见 onPause），这把锁是进程级的，
+    // 拿回来之后前台才照旧不息屏。
+    cloud::keepAwake("foreground");
+    TraceLog::instance().add("resume: onResume");
+    brls::delay(0, [] { TraceLog::instance().add("resume: first iteration"); });
+}
+
+void MainActivity::onPause() {
+    brls::Activity::onPause();
+    // 挂起时放开防息屏锁。appletSetMediaPlaybackState 是进程级的一个开关，拿着
+    // 它挂起等于告诉系统「这人还在播」—— 真机上按 HOME 之后停在 home 页不动、
+    // 下载完才恢复，嫌疑就在 suspend/resume 这个窗口上。挂起期间屏幕本来就黑，
+    // 锁没有持有者需要它。
+    cloud::releaseAwake("foreground");
+    TraceLog::instance().add("pause: onPause");
+}
+
 MainActivity::~MainActivity() {
     *gTabsAlive = false;
     gTabs = nullptr;
@@ -347,9 +371,28 @@ MainActivity::~MainActivity() {
     gFavoritesTab = nullptr;
 }
 
+void MainActivity::startLoopHeartbeat() {
+    // 主循环心跳：距上一笔超过 2 秒才记一笔，平时不吵。
+    //
+    // 「按 home 卡住」那次，输入还在用、定时器也在跑，唯独画面不动 —— 说明循环
+    // 活着、卡的是渲染。但这两种在画面上看起来一模一样，日志里得分得开：心跳停
+    // = 整条循环停在那一笔里；心跳在走而画面没动 = 只是渲染没刷新。
+    brls::Application::getRunLoopEvent()->subscribe([] {
+        static std::chrono::steady_clock::time_point last;
+        const std::chrono::steady_clock::time_point now =
+            std::chrono::steady_clock::now();
+        if (last.time_since_epoch().count() == 0 ||
+            std::chrono::duration<double>(now - last).count() > 2.0) {
+            last = now;
+            TraceLog::instance().add("loop: heartbeat");
+        }
+    });
+}
+
 brls::View* MainActivity::createContentView() {
     brls::Theme theme = brls::Application::getTheme();
     *gTabsAlive = true;
+    startLoopHeartbeat();
 
     const bool showSplash =
         nxkit::Config::instance().getBool("ui.boot_splash", true);

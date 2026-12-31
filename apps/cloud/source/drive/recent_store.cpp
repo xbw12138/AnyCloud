@@ -56,6 +56,13 @@ std::vector<RecentItem> RecentStore::items() const {
     return this->entries;
 }
 
+bool RecentStore::hasVideo() const {
+    std::lock_guard<std::mutex> lock(this->mutex);
+    for (const RecentItem& item : this->entries)
+        if (item.file.mediaKind() == MediaKind::Video) return true;
+    return false;
+}
+
 void RecentStore::add(const DriveFile& input) {
     if (input.isDir || input.id.empty() || input.name.empty()) return;
 

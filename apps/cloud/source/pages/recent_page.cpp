@@ -20,15 +20,14 @@ using namespace brls::literals;
 namespace cloud {
 
 bool RecentPage::hasContent(Section section) {
+    // refreshSubtabs() 每秒都会走到这里，所以只取 bool 而不是整份拷贝。
     switch (section) {
         case Section::Videos:
-            for (const RecentItem& item : RecentStore::instance().items())
-                if (item.file.mediaKind() == MediaKind::Video) return true;
-            return false;
+            return RecentStore::instance().hasVideo();
         case Section::Albums:
-            return !ListeningStore::instance().albums().empty();
+            return ListeningStore::instance().hasAlbums();
         case Section::Books:
-            return !BookLibrary::instance().snapshot().empty();
+            return !BookLibrary::instance().empty();
     }
     return false;
 }

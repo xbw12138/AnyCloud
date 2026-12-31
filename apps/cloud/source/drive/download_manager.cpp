@@ -25,6 +25,7 @@
 
 #include <curl/curl.h>
 
+#include <borealis.hpp>
 #include <borealis/core/application.hpp>
 #include <borealis/core/thread.hpp>
 #include <nlohmann/json.hpp>
@@ -33,6 +34,7 @@
 #include "cloud/util/error_log.hpp"
 #include "cloud/util/keep_awake.hpp"
 #include "cloud/util/pro_util.hpp"
+#include "cloud/util/trace_log.hpp"
 #include "nxkit/http_client.hpp"
 #include "nxkit/paths.hpp"
 
@@ -382,6 +384,29 @@ void dropPartialDownload(const std::string& dest) {
     unlink(resumePathFor(dest).c_str());
 }
 
+/// 删掉一条记录在卡上的全部痕迹：.state（overlay 读的就是它）、.cancel、
+/// .ranges、.part 与 .part.N。应用内清掉记录而卡上留着 .state 的话，overlay 会
+/// 一直把那条已中断展示在那儿 —— 用户正是在面板里问「怎么删除」。
+void dropRecordFiles(uint64_t id) {
+    const std::string base = "sdmc:/anycloud/downloads/" + std::to_string(id);
+    for (const char* ext : {".state", ".cancel", ".ranges", ".part"})
+        unlink((base + ext).c_str());
+    for (int i = 0; i < 4; i++)
+        unlink((base + ".part." + std::to_string(i)).c_str());
+}
+
+/// 成品落地之后，把那份 .part 连同它的续传记录一起删掉。
+///
+/// 「取消」是故意保留 .part 的 —— 重试要靠它接着下。可一旦同名成品就躺在旁边，
+/// 这条规则已经不成立了：没有人会再来读那份 part。真机上留过一个 238 MB 的
+/// (5).mov.part，和已经下好的 (5).mov 一模一样大，白占着卡。
+///
+/// 只在成品确实存在时才删 —— 半成品状态下它还是续传点。
+void dropStalePart(const std::string& dest) {
+    if (dest.empty() || fileSize(dest) == 0) return;
+    dropPartialDownload(dest);
+}
+
 bool commitPart(const std::string& dest) {
     const std::string part = partPathFor(dest);
     if (fileSize(part) == 0) return false;
@@ -654,6 +679,12 @@ std::string runRange(const std::string& url, const std::string& headerBlock,
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 10L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 20L);
+    // 卡住的连接要有尽头。LOW_SPEED 是「连续 30 秒一个字节都没进来就认输」，不
+    // 是总时长上限 —— 大文件该下多久就下多久。没有它的话，一条停住的连接把线程
+    // 池里的线程占死，退出时 join 它就一直转圈（真机上「按 X 关应用转很久的
+    // 圈」）。
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 30L);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, rangeHeader);
     curl_easy_setopt(curl, CURLOPT_HEADERDATA, &ctx);
@@ -1053,6 +1084,7 @@ void DownloadManager::loadHistory() {
         state->error = item.value("error", std::string());
         state->kind = item.value("kind", 0) == 1 ? TransferKind::Upload
                                                  : TransferKind::Download;
+        state->viaModule = item.value("via_module", false);
         state->localPath = item.value("local_path", std::string());
         state->parentId = item.value("parent_id", std::string());
         if (state->name.empty()) continue;
@@ -1071,8 +1103,47 @@ void DownloadManager::loadHistory() {
             state->providerRef =
                 resolveProvider(state->providerId, state->provider);
         state->cancelled.store(true);
-        state->id = this->nextId++;
+        // id 要用回来的那个，不能重新发号。卡上的 <id>.part / <id>.part.N /
+        // <id>.ranges / <id>.state 全是按它存的：换了号，模块就找不到续传点而
+        // 从头再下，overlay 那一条也永远等不到人来更新它 —— 表现就是「中断的
+        // 那条一直停在中断，重试反而多出一条新的」。
+        const uint64_t storedId = item.value("id", (uint64_t)0);
+        state->id = storedId != 0 ? storedId : this->nextId++;
+        if (state->id >= this->nextId) this->nextId = state->id + 1;
+
+        // 对账：app 不在的时候模块把它下完了（或者还在下），真相在 <id>.state
+        // 里。不对账的话恢复出来的是「已中断 · 可重试」，而成品早就躺在卡上了
+        // —— 用户打开应用看到的就是「已中断」，重试反而再下一份。
+        bool resumePolling = false;
+        if (state->kind == TransferKind::Download) {
+            const ProDownloadProgress progress =
+                proDownloadProgress(std::to_string(state->id));
+            if (progress.valid) {
+                state->received = (uint64_t)progress.received;
+                if (progress.total > 0)
+                    state->total = (uint64_t)progress.total;
+                if (progress.state == "done") {
+                    state->state = DownloadState::Done;
+                    // 旧错误（interrupted / error）跟着终态一起作废：不然一条
+                    // 「已完成」的行打开弹窗，里面躺着一句「已中断」。
+                    state->error.clear();
+                } else if (progress.state == "running") {
+                    state->state = DownloadState::Running;
+                }
+            }
+            // 没下完的就一律轮询起来：关应用那一刻模块多半还在下，而这一笔读取
+            // 也可能正好落在它写 .state 的间隙里。不轮询的话，恢复出来的「已中断」
+            // 会一直中断下去 —— 用户锁屏、模块下完，回到应用内看到的还是中断。
+            resumePolling = state->state != DownloadState::Done;
+            state->cancelled.store(!resumePolling);
+        } else {
+            state->cancelled.store(true);
+        }
+
         this->tasks.push_back(state);
+        // 模块还在下的那条要接着轮询，否则进度永远停在恢复那一刻。pollModuleTask
+        // 自己不拿锁（cpr::async + brls::sync），在锁里调是安全的。
+        if (resumePolling) this->pollModuleTask(state);
     }
 }
 
@@ -1089,12 +1160,14 @@ void DownloadManager::saveHistory() {
              it != this->tasks.rend() && kept < kMaxRecords; ++it, ++kept) {
             const auto& task = *it;
             nlohmann::json item;
+            item["id"] = task->id;
             item["name"] = task->name;
             item["provider"] = task->provider;
             item["provider_id"] = task->providerId;
             item["directory"] = task->directory;
             item["path"] = task->path;
             item["kind"] = task->kind == TransferKind::Upload ? 1 : 0;
+            item["via_module"] = task->viaModule;
             item["local_path"] = task->localPath;
             item["parent_id"] = task->parentId;
             item["file_id"] = task->file.id;
@@ -1122,16 +1195,55 @@ void DownloadManager::saveHistory() {
 
 uint64_t DownloadManager::start(std::shared_ptr<DriveProvider> provider,
                                 const DriveFile& file,
-                                const std::string& directory) {
+                                const std::string& directory, bool viaModule) {
     auto state = std::make_shared<TaskState>();
     state->name = file.name;
+    state->viaModule = viaModule;
     state->provider = provider ? provider->name() : std::string();
     state->providerId = provider ? provider->id() : std::string();
     state->directory = directory;
     state->providerRef = provider;
     state->file = file;
+    // 总大小在网盘列表里就知道 —— 不等下载开始才写。排队中的行也显示真实大小，
+    // 而不是 0 B；锁屏、重试、重启之后也还是它。
+    state->total = file.size;
     {
         std::lock_guard<std::mutex> lock(mutex);
+        // 已经在跑的就去看那一条，不再起第二条。点一下起一条的话，连点两下就是
+        // 两条任务抢同一个目的地 —— 真机上出现过一条「已取消」和一条「已完成」
+        // 并排，指向同一个 (5).mov。
+        //
+        // 「已经下完」不在这里问：弹窗得等栈稳定之后再开，而调用方
+        // （file_list_page 的 downloadFile）在 push 选择器之前就能问到，见
+        // existingTaskFor()。
+        uint64_t existingId = 0;
+        std::shared_ptr<TaskState> rerouted;
+        if (!file.id.empty()) {
+            for (const auto& existing : tasks) {
+                if (existing->providerId != state->providerId ||
+                    existing->file.id != file.id ||
+                    existing->directory != directory)
+                    continue;
+                if (existing->state == DownloadState::Queued ||
+                    existing->state == DownloadState::Running) {
+                    // 排队中的可以改道：它还没动一个字节，而用户这次点的是另一
+                    // 条路 —— 不改的话新选的路被这条旧任务吃掉，看上去就是「选
+                    // 了后台却走前台」。已经在跑的不改：半路换路要对齐两套续传
+                    // 格式，代价比省下的多。
+                    if (existing->state == DownloadState::Queued &&
+                        existing->viaModule != viaModule) {
+                        existing->viaModule = viaModule;
+                        rerouted = existing;
+                    }
+                    existingId = existing->id;
+                    break;
+                }
+            }
+        }
+        if (existingId != 0) {
+            if (rerouted) this->launch(rerouted);
+            return existingId;
+        }
         state->id = nextId++;
         tasks.push_back(state);
     }
@@ -1308,20 +1420,45 @@ void DownloadManager::launch(const std::shared_ptr<TaskState>& state) {
 #endif
                 path = uniquePath(joinPath(dir, fileName));
             }
+            // 这一条任务选的路。用户点下载时问的，进了列表就不再改 —— 两条路的
+            // 续传格式不同，中途换路要对齐两边的断点。模块中途挂了（心跳过期）就
+            // 退回应用内，至少还能下完。
+            const bool toModule = state->viaModule && proModuleAvailable();
+            // 面包屑：真机上「选了后台却像走前台」时分不清是弹窗没问、还是这里
+            // 判错了。留一行就能分辨。
+            TraceLog::instance().add(std::string("download: task ") +
+                                     std::to_string(state->id) +
+                                     " route=" +
+                                     (toModule ? "module" : "inapp"));
             {
                 std::lock_guard<std::mutex> lock(
                     DownloadManager::instance().mutex);
                 state->path = path;
-                state->state = DownloadState::Running;
+                // 交给模块的任务先记成排队。模块只有一条工作线程，第二条要等第一
+                // 条跑完才认领 —— 记成 Running 的话 app 会显示「下载中 0%」，看起
+                // 来像是卡住了。pollModuleTask 读到 .state 之后会把它提成 Running。
+                state->state = toModule ? DownloadState::Queued
+                                        : DownloadState::Running;
             }
+            // 目的地是异步定下来的：start() 里那次 saveHistory 跑在这之前，记下
+            // 的是空 path。不补一次的话，重启后这条记录没有目的地，点「已完成」
+            // 的行播不了，只能打开弹窗看一条旧错误。
+            DownloadManager::instance().saveHistory();
 
             // Pro 在跑就交给模块：它不在 app 的生命周期里，app 按 HOME 被
             // suspend 之后下载照走。
-            if (proModuleAvailable()) {
+            if (toModule) {
                 DownloadManager::instance().launchInModule(state, url, headers,
                                                            path);
                 return;
             }
+
+            // 走 app 内这条路时，<id>.state 由 app 自己写 —— overlay 读的就是它。
+            // 不写的话，没装 sysmodule（或者装了还没重启）的用户打开 overlay 会一直
+            // 看到「没有进行中的下载」，哪怕 app 正在下。总数带上列表里就知道的真
+            // 实大小，overlay 第一帧就不会是 0 B。
+            proWriteTaskState(std::to_string(state->id), name, "running", 0,
+                              state->total, std::string());
 
             cpr::async([state, url, headers, path, dir, name] {
                 std::string dest = path;
@@ -1377,12 +1514,20 @@ void DownloadManager::launch(const std::shared_ptr<TaskState>& state) {
                 // know whether the part file can serve as a resume point.
                 RangeResult ranges;
 
-                auto report = [state](uint64_t received, uint64_t total) {
+                auto report = [state, name](uint64_t received, uint64_t total) {
+                    uint64_t shown = total;
                     DownloadManager::instance().update(
                         state, [&](TaskState& task) {
-                            if (total > 0) task.total = total;
+                            // 同 progress 回调：续传的 total 是这一趟的字节数，
+                            // 不是整份文件。已种好的总数不许被覆盖。
+                            if (total > 0 && task.total == 0)
+                                task.total = total;
+                            // .state 也写展示用的总数：overlay 读的就是它。
+                            shown = task.total;
                             task.received = received;
                         });
+                    proWriteTaskState(std::to_string(state->id), name, "running",
+                                      received, shown, std::string());
                 };
 
                 if (!state->cancelled.load()) {
@@ -1440,6 +1585,9 @@ void DownloadManager::launch(const std::shared_ptr<TaskState>& state) {
                             session.SetUrl(cpr::Url{url});
                             session.SetOption(baseHeaders);
                             session.SetOption(cpr::ConnectTimeout{20000});
+                            // 同上：停住的传输要有尽头，否则退出时 join 线程池
+                            // 会一直转圈。5 分钟是留给大文件的总时长上限。
+                            session.SetOption(cpr::Timeout{300000});
                             session.SetOption(cpr::Redirect{true});
                             nxkit::HttpClient::applyCaBundle(session);
 #ifdef __SWITCH__
@@ -1467,7 +1615,12 @@ void DownloadManager::launch(const std::shared_ptr<TaskState>& state) {
                                             std::chrono::milliseconds(50));
                                     DownloadManager::instance().update(
                                         state, [&](TaskState& task) {
-                                            if (total > 0)
+                                            // 续传时 curl 的 total 是「这一趟的
+                                            // 字节数」= 原大小减去已下载的。任务
+                                            // 的总数在 start() 里就种好了，不许
+                                            // 被它覆盖 —— 否则每续传一次展示的
+                                            // 总大小就小一圈。
+                                            if (total > 0 && task.total == 0)
                                                 task.total = (uint64_t)total;
                                             task.received = (uint64_t)now;
                                         });
@@ -1570,6 +1723,21 @@ void DownloadManager::launch(const std::shared_ptr<TaskState>& state) {
                             }
                         });
                 }
+
+                // 终态也要落盘，否则 overlay 会一直停在上一次那次 progress 写的
+                // 「running」上 —— 下载早就完了，面板还在转。
+                if (state->state == DownloadState::Done)
+                    dropStalePart(dest);
+                const char* moduleState =
+                    state->state == DownloadState::Done
+                        ? "done"
+                        : state->state == DownloadState::Failed
+                              ? "error"
+                              : state->state == DownloadState::Cancelled
+                                    ? "cancelled"
+                                    : "running";
+                proWriteTaskState(std::to_string(state->id), name, moduleState,
+                                  state->received, state->total, state->error);
             });
         });
 }
@@ -1585,6 +1753,8 @@ void DownloadManager::launchInModule(const std::shared_ptr<TaskState>& state,
     // token 变化即视为新任务：重试、续传、换目的地都要让模块看见变化。
     const long token = (long)std::chrono::steady_clock::now().time_since_epoch()
                            .count();
+    // 模块没有 romfs，验证书要的 CA 包得先在卡上。
+    ensureModuleCaCert();
     proRequestDownload(std::to_string(state->id), url, path, headerList, token);
 
     // 轮询要挂在 UI 线程上：brls::delay 的回调由它派发，而这个回调是从
@@ -1603,29 +1773,46 @@ void DownloadManager::pollModuleTask(const std::shared_ptr<TaskState>& state) {
         return;
     }
 
-    const ProDownloadProgress progress = proDownloadProgress(id);
-    if (progress.valid && !progress.state.empty()) {
-        this->update(state, [&](TaskState& task) {
-            task.received = (uint64_t)progress.received;
-            if (progress.total > 0)
-                task.total = (uint64_t)progress.total;
-            if (progress.state == "done") {
-                task.state = DownloadState::Done;
-            } else if (progress.state == "error") {
-                task.state = DownloadState::Failed;
-                task.error = progress.error.empty() ? "download failed"
-                                                    : progress.error;
-            } else if (progress.state == "cancelled") {
-                task.state = DownloadState::Cancelled;
-            } else {
-                task.state = DownloadState::Running;
+    // 读 .state 是卡上的一次 fopen+fread，而下载进行中卡一直被模块写着。这一笔
+    // 原先在 UI 线程上、每 500 ms 一次；真机上「下载中切回前台卡几十秒」就是它
+    // 和一堆积压的回调一起挤在 UI 线程上。挪到工作线程，结果用 brls::sync 送回
+    // UI 线程再改状态 —— 改状态要在 UI 线程上，brls::delay 的回调也由它派发。
+    cpr::async([this, state, id] {
+        const ProDownloadProgress progress = proDownloadProgress(id);
+        brls::sync([this, state, progress] {
+            bool keepPolling = true;
+            if (progress.valid && !progress.state.empty()) {
+                this->update(state, [&](TaskState& task) {
+                    task.received = (uint64_t)progress.received;
+                    if (progress.total > 0)
+                        task.total = (uint64_t)progress.total;
+                    if (progress.state == "done") {
+                        task.state = DownloadState::Done;
+                    } else if (progress.state == "error") {
+                        task.state = DownloadState::Failed;
+                        task.error = progress.error.empty()
+                                         ? "download failed"
+                                         : progress.error;
+                    } else if (progress.state == "cancelled") {
+                        task.state = DownloadState::Cancelled;
+                    } else if (progress.state == "interrupted") {
+                        // 模块开机时标的那一笔：它没在下，别把行提成「下载中」。
+                        task.state = DownloadState::Failed;
+                        task.error = "interrupted";
+                    } else {
+                        task.state = DownloadState::Running;
+                    }
+                });
+                if (state->state == DownloadState::Done)
+                    dropStalePart(state->path);
+                keepPolling = state->state == DownloadState::Running;
             }
+            if (keepPolling)
+                brls::delay(500, [this, state] {
+                    this->pollModuleTask(state);
+                });
         });
-        if (state->state != DownloadState::Running)
-            return;
-    }
-
-    brls::delay(500, [this, state] { this->pollModuleTask(state); });
+    });
 }
 
 void DownloadManager::retry(uint64_t id) {
@@ -1685,6 +1872,9 @@ void DownloadManager::remove(uint64_t id) {
     }
     // The record is gone, so the part file would never be resumed.
     if (!partial.empty()) dropPartialDownload(partial);
+    // 卡上的 .state 也一起走 —— overlay 列的就是它，留着的话面板上永远挂着这
+    // 条已经删掉的记录。
+    dropRecordFiles(id);
     this->saveHistory();
     this->syncScreenDimming();
 }
@@ -1715,13 +1905,18 @@ void DownloadManager::cancel(uint64_t id) {
 
 void DownloadManager::clearFinished() {
     std::vector<std::string> partials;
+    std::vector<uint64_t> ids;
     {
         std::lock_guard<std::mutex> lock(mutex);
-        for (const auto& task : tasks)
-            if ((task->state == DownloadState::Failed ||
-                 task->state == DownloadState::Cancelled) &&
-                !task->path.empty())
-                partials.push_back(task->path);
+        for (const auto& task : tasks) {
+            if (task->state == DownloadState::Done ||
+                task->state == DownloadState::Failed ||
+                task->state == DownloadState::Cancelled) {
+                if (!task->path.empty())
+                    partials.push_back(task->path);
+                ids.push_back(task->id);
+            }
+        }
         tasks.erase(std::remove_if(tasks.begin(), tasks.end(),
                                    [](const std::shared_ptr<TaskState>& task) {
                                        return task->state == DownloadState::Done ||
@@ -1733,6 +1928,7 @@ void DownloadManager::clearFinished() {
     }
     // Clearing the list drops the records, so their part files are orphans.
     for (const auto& path : partials) dropPartialDownload(path);
+    for (const uint64_t id : ids) dropRecordFiles(id);
     this->saveHistory();
     this->syncScreenDimming();
 }
@@ -1755,10 +1951,42 @@ std::vector<DownloadTask> DownloadManager::snapshot() const {
         info.state = task->state;
         info.error = task->error;
         info.kind = task->kind;
+        info.viaModule = task->viaModule;
         info.retryable = task->providerRef != nullptr;
         result.push_back(std::move(info));
     }
     return result;
+}
+
+size_t DownloadManager::taskCount() const {
+    std::lock_guard<std::mutex> lock(mutex);
+    return tasks.size();
+}
+
+bool DownloadManager::hasActiveTransfer() const {
+    std::lock_guard<std::mutex> lock(mutex);
+    for (const auto& task : tasks)
+        if (task->state == DownloadState::Queued ||
+            task->state == DownloadState::Running)
+            return true;
+    return false;
+}
+
+DownloadManager::ExistingTask DownloadManager::existingTaskFor(
+    const std::string& providerId, const std::string& fileId) const {
+    if (fileId.empty())
+        return ExistingTask::None;
+    std::lock_guard<std::mutex> lock(mutex);
+    for (const auto& task : tasks) {
+        if (task->providerId != providerId || task->file.id != fileId)
+            continue;
+        if (task->state == DownloadState::Queued ||
+            task->state == DownloadState::Running)
+            return ExistingTask::InFlight;
+        if (task->state == DownloadState::Done)
+            return ExistingTask::Done;
+    }
+    return ExistingTask::None;
 }
 
 void DownloadManager::update(const std::shared_ptr<TaskState>& state,

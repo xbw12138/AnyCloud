@@ -26,6 +26,7 @@
 #include "cloud/pages/http_log_page.hpp"
 #include "cloud/pages/local_dir_page.hpp"
 #include "cloud/pages/local_file_picker.hpp"
+#include "cloud/pages/pro_code_page.hpp"
 #include "cloud/pages/sd_file_page.hpp"
 #include "cloud/pages/save_backup_page.hpp"
 #include "cloud/pages/screenshot_page.hpp"
@@ -220,8 +221,8 @@ void unpackArchive(const std::string& archivePath,
 void askArchivePassword(const std::string& archivePath,
                         const std::string& outputDir);
 
-/// Outcome card; Application::notify() is a no-op in this Borealis build, so
-/// a toast would never show up.
+/// Outcome card. A card rather than a toast because it carries a title *and*
+/// a message; Application::notify() is a no-op in this Borealis build.
 void showUnpackInfo(const std::string& title, const std::string& message);
 
 /// popActivity() unwinds asynchronously: for the frames of its transition the
@@ -237,6 +238,32 @@ void whenStackSettled(size_t expected, std::function<void()> action,
             return;
         }
         whenStackSettled(expected, action, tries + 1);
+    });
+}
+
+}  // namespace
+
+namespace {
+
+/// 设置页自己的底部提示，2.6 秒后收起。
+///
+/// 主壳也有一条（main_activity.cpp 的 showAppToast），但设置页是盖在它上面的独立
+/// activity，borealis 只画最上面那个 —— 壳那条在底下，用户根本看不见。所以这里得
+/// 自己挂一块，样式跟壳那条保持一致。
+brls::Box* gToastHost = nullptr;
+brls::Label* gToastLabel = nullptr;
+int gToastToken = 0;
+
+void showSettingsToast(const std::string& text) {
+    if (!gToastHost || !gToastLabel) return;
+    gToastLabel->setText(text);
+    gToastHost->setVisibility(brls::Visibility::VISIBLE);
+
+    // 后一条提示不能被前一条的计时器收掉。
+    const int token = ++gToastToken;
+    brls::delay(2600, [token] {
+        if (token != gToastToken || !gToastHost) return;
+        gToastHost->setVisibility(brls::Visibility::GONE);
     });
 }
 
@@ -275,7 +302,7 @@ void unpackArchive(const std::string& archivePath,
     {
         std::lock_guard<std::mutex> lock(g_unpackMutex);
         if (g_unpacking) {
-            brls::Application::notify("cloud/settings/unpack_busy"_i18n);
+            showSettingsToast("cloud/settings/unpack_busy"_i18n);
             return;
         }
         g_unpacking = true;
@@ -474,7 +501,7 @@ void askArchivePassword(const std::string& archivePath,
                 brls::Application::getImeManager()->openForText(
                     [archivePath, outputDir](std::string typed) {
                         if (typed.empty()) {
-                            brls::Application::notify(
+                            showSettingsToast(
                                 "cloud/settings/unpack_cancelled"_i18n);
                             return;
                         }
@@ -560,22 +587,6 @@ std::string proStateValue() {
     return std::string();
 }
 
-void activatePro() {
-    if (proModuleState() == ProModuleState::Running) {
-        brls::Application::notify("cloud/settings/pro_running"_i18n);
-        return;
-    }
-    setProActivated(true);
-    if (!proInstallModule()) {
-        brls::Application::notify("cloud/settings/pro_install_failed"_i18n);
-        return;
-    }
-    // 模块只能随开机加载，所以写完卡必须重启才生效。
-    brls::Dialog* dialog = new brls::Dialog("cloud/settings/pro_reboot_warn"_i18n);
-    dialog->addButton("cloud/files/action/cancel"_i18n, []() {});
-    dialog->addButton("cloud/profile/ok"_i18n, []() {});
-    dialog->open();
-}
 #endif
 
 /// Base row: title (and optional description) on the left, a widget on the
@@ -826,6 +837,61 @@ public:
 private:
     std::function<void()> callback;
 };
+
+/// 卸载前问一句。那一行看起来跟别的设置项一样，用户不会想到它是个开关 —— 点一下
+/// 就卸掉太容易误触。
+///
+/// 这两个函数得放在 ActionRow 之后：回调的 lambda 里要用 row->setValue，那需要完整
+/// 的类型，前向声明不够。
+void confirmUninstall(ActionRow* row) {
+    brls::Dialog* dialog =
+        new brls::Dialog("cloud/settings/pro_uninstall_warn"_i18n);
+    dialog->addButton("cloud/files/action/cancel"_i18n, [] {});
+    dialog->addButton("cloud/profile/ok"_i18n, [row] {
+        proUninstallModule();
+        if (row != nullptr)
+            row->setValue(proStateValue());
+        showSettingsToast("cloud/settings/pro_uninstalled"_i18n);
+    });
+    dialog->open();
+}
+
+/// 装之前也说清楚风险。这是全 app 唯一一处会写进开机路径的改动 —— 装坏了不是 app
+/// 打不开，而是整台机器起不来；而开机失败那一屏上没有「撤销」，只能去 SD 卡上删目录。
+/// 所以先问一声，并把恢复路径一并说明。
+void confirmInstall(ActionRow* row) {
+    brls::Dialog* dialog =
+        new brls::Dialog("cloud/settings/pro_install_warn"_i18n);
+    dialog->addButton("cloud/files/action/cancel"_i18n, [] {});
+    dialog->addButton("cloud/profile/ok"_i18n, [row] {
+        activatePro();
+        if (row != nullptr)
+            row->setValue(proStateValue());
+    });
+    dialog->open();
+}
+
+/// 设置里那一行的回调：装好了就反过来卸掉。
+///
+/// 原先这一行是单向的 —— 点一次就永久生效，之后每次点都只弹一句「已在运行」，想
+/// 卸只能自己去删 atmosphere/contents/ 下的目录。
+void togglePro(ActionRow* row) {
+    if (proModuleState() != ProModuleState::NotInstalled) {
+        confirmUninstall(row);
+        return;
+    }
+    confirmInstall(row);
+}
+
+/// 授权码入口：推一张页，上面是抖音二维码（加群领码），下面才是输入框。不直接
+/// 弹键盘 —— 没有码的人得先看得见码从哪儿来。
+#ifdef BUILTIN_NSP
+void openProCodePage(ActionRow* row) {
+    brls::Application::pushActivity(new ProCodePage([row](bool) {
+        if (row != nullptr) row->setValue(proStateValue());
+    }));
+}
+#endif  // BUILTIN_NSP
 
 brls::View* sectionLabel(const std::string& text) {
     brls::Theme theme = brls::Application::getTheme();
@@ -1097,19 +1163,24 @@ brls::View* SettingsPage::createContentView() {
         installDesktopIcon();
     }));
 
-    // Pro 的两项能力都跑在 sysmodule 里，而模块只能随开机加载 —— 所以解锁、
-    // 安装、提示重启收成一次点击，右侧显示当前走到哪一步。
-    //
-    // 入口先收起来：sysmodule 在真机上还没跑通（完整版崩在启动路径上，最小版
-    // 能写日志），放出去只会让用户看见一个永远停在「未安装」的开关。等模块
-    // 能在设置里显示「运行中」之后把这里改回 true。
-    constexpr bool kProEntryVisible = false;
+    // Pro 的后台下载跑在 sysmodule 里，而模块只能随开机加载 —— 所以解锁、安装、
+    // 提示重启收成一次点击，右侧显示当前走到哪一步。
+    constexpr bool kProEntryVisible = true;
     if (kProEntryVisible) {
         general->addView(divider());
-        general->addView(new ActionRow("cloud/settings/pro_title"_i18n,
-                                       proStateValue(), [] {
-                                           activatePro();
-                                       }));
+        ActionRow* proRow =
+            new ActionRow("cloud/settings/pro_title"_i18n, proStateValue(),
+                          nullptr);
+        // 回调里要改这一行右侧的值，所以得先建好再 setCallback —— 写在构造参数里
+        // 的话捕获的是还没赋值的那个指针。没授权过的第一下是输授权码；授权过才是
+        // 装 / 卸。
+        proRow->setCallback([proRow] {
+            if (proActivated())
+                togglePro(proRow);
+            else
+                openProCodePage(proRow);
+        });
+        general->addView(proRow);
     }
 #endif
 
@@ -1254,9 +1325,39 @@ brls::View* SettingsPage::createContentView() {
     attachNowPlayingOverlay(root);
     attachPerfOverlay(root);
 
+    // 底部提示。不可聚焦，免得抢走下面列表的摇杆。
+    gToastHost = new brls::Box(brls::Axis::ROW);
+    gToastHost->setPositionType(brls::PositionType::ABSOLUTE);
+    gToastHost->setPositionBottom(42.0f);
+    gToastHost->setWidthPercentage(100);
+    gToastHost->setJustifyContent(brls::JustifyContent::CENTER);
+    gToastHost->setFocusable(false);
+    gToastHost->setVisibility(brls::Visibility::GONE);
+
+    brls::Box* toast = new brls::Box(brls::Axis::ROW);
+    toast->setAlignItems(brls::AlignItems::CENTER);
+    toast->setPadding(12, 22, 12, 22);
+    toast->setCornerRadius(19);
+    toast->setBackgroundColor(nvgRGBA(0, 0, 0, 190));
+    toast->setFocusable(false);
+
+    gToastLabel = new brls::Label();
+    gToastLabel->setFontSize(14);
+    gToastLabel->setTextColor(nvgRGB(255, 255, 255));
+    toast->addView(gToastLabel);
+
+    gToastHost->addView(toast);
+    root->addView(gToastHost);
+
     return root;
 }
 
-SettingsPage::~SettingsPage() { *this->alive = false; }
+SettingsPage::~SettingsPage() {
+    *this->alive = false;
+    // 视图是 borealis 的删除池稍后回收的，而计时器还挂着 —— 清空指针，让那次
+    // 回调在 !gToastHost 上直接返回，而不是碰到已经释放的 View。
+    gToastHost = nullptr;
+    gToastLabel = nullptr;
+}
 
 }  // namespace cloud

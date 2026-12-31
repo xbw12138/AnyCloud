@@ -41,6 +41,11 @@ public:
     /// Recently played albums, newest first.
     std::vector<ListeningAlbum> albums() const;
 
+    /// True when there is at least one album. Cheaper than asking albums()
+    /// and testing emptiness: the latter copies the whole list, and the tab
+    /// bar asks this every second.
+    bool hasAlbums() const;
+
     /// Adds (or moves) the album of `playlist` to the front. `index` is the
     /// entry that is playing and becomes the resume point.
     void record(const std::shared_ptr<DriveProvider>& provider,

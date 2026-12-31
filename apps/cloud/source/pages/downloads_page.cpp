@@ -24,6 +24,7 @@
 #include "cloud/pages/text_reader.hpp"
 #include "cloud/ui/popup.hpp"
 #include "cloud/util/media_order.hpp"
+#include "cloud/util/trace_log.hpp"
 #include "cloud/util/zip_extract.hpp"
 #include "cpr/async.h"
 #include "nxkit/ui/auto_tab_frame.hpp"
@@ -39,6 +40,13 @@ namespace cloud {
 namespace {
 
 const int kRefreshPeriodMs = 500;
+
+/// 传输页上「已结束」最多建几张卡片，其余走「查看全部」的二级页。
+///
+/// 94 条全建卡片实测要 900 ms（refresh 耗时 903.6 ms / 94 行），而且全在 UI 线程
+/// 上；传输进行中它每 500 ms 跑一遍，等于这一页把整机拖住。堆也只剩几 MB ——
+/// 每张卡片好几个 std::string，几百次分配正好把堆压崩过。
+constexpr size_t kMaxFinishedRows = 4;
 
 uint64_t nowMs() {
     using namespace std::chrono;
@@ -127,9 +135,25 @@ std::string kindText(TransferKind kind) {
                                         : "cloud/transfer/download"_i18n;
 }
 
+/// 小标签：这条任务是 sysmodule 在跑。两条路在传输页上原本长得一模一样，「选了后
+/// 台却像前台」有一半是看不出来 —— 标出来就有了。
+brls::Label* routeBadge(brls::Theme& theme) {
+    brls::Label* badge = new brls::Label();
+    badge->setText("cloud/download/route_badge"_i18n);
+    badge->setFontSize(11);
+    badge->setHeight(15);
+    badge->setMarginLeft(8);
+    badge->setSingleLine(true);
+    badge->setTextColor(theme["brls/accent"]);
+    return badge;
+}
+
 /// Upload failures surface as provider error codes; show a readable message
 /// while keeping the generic text for anything that is already human sized.
 std::string transferErrorText(const DownloadTask& task) {
+    // saveHistory() 把「退出时还在跑」的任务记成 error="interrupted"，那是个内部
+    // 标记，不是给人看的。不映射的话列表上就摆着一行英文。
+    if (task.error == "interrupted") return "cloud/download/err_interrupted"_i18n;
     if (task.kind != TransferKind::Upload) return task.error;
     if (task.error == "cloud/upload/file_missing")
         return "cloud/upload/msg_file_missing"_i18n;
@@ -148,6 +172,23 @@ void setLabelText(brls::Label* label, const std::string& text) {
     label->setText(text);
     label->setVisibility(text.empty() ? brls::Visibility::GONE
                                       : brls::Visibility::VISIBLE);
+}
+
+/// setLabelText, but only when the text really changed.
+///
+/// brls 的 Label::setText() 是无条件 invalidate() 的。这一页每 500 ms 重刷一次，
+/// 而两次之间绝大多数行的文字压根没变（模块一秒才写一次 .state）—— 照原样写等
+/// 于每半秒把整页所有行重排一遍。下载进行中尤其明显：用户正看着进度，机器却在
+/// 反复排一份没变的版。
+///
+/// `last` 是这一格的上一次内容，由调用方保存在 Row / 页面上；重建行时它跟着一起
+/// 清零，于是新行的第一帧一定会写进去。
+void setLabelTextIfChanged(brls::Label* label, std::string& last,
+                            const std::string& text) {
+    if (last == text)
+        return;
+    last = text;
+    setLabelText(label, text);
 }
 
 /// Joins the non-empty parts with a middle dot separator.
@@ -512,10 +553,38 @@ public:
     explicit RefreshTask(DownloadPage* page)
         : brls::RepeatingTask(kRefreshPeriodMs), page(page) {}
 
-    void run() override { this->page->refresh(); }
+    void run() override {
+        // 没人看着就别刷。AutoTabFrame::setTabAttachedView() 切标签时是把旧的那页
+        // removeView() 摘下去的，所以 getParent() 为空就说明这页不在屏幕上 —— 而
+        // 下载进行中它照样每 500 ms 把所有行重排一遍，用户在「文件」标签里翻目录
+        // 时全花在一份看不见的版上。
+        if (this->page->getParent() == nullptr)
+            return;
+
+        const bool active = DownloadManager::instance().hasActiveTransfer();
+        // 刚刚停下来那一拍也得刷：终态（完成 / 失败 / 取消）正是在「已经没有任务
+        // 在跑了」的这一刻落盘的，漏掉它会把「下载中」永远留在屏幕上。
+        const bool worth = this->page->worthRefreshing() ||
+                           (this->wasActive && !active);
+        this->wasActive = active;
+        // 进来先记一笔，限速到距上一笔超过 2 秒才记（和心跳同一把尺）。卡住的话
+        // 日志里就只有这一笔、没有跟着的「耗时」—— 一眼看出是 refresh 里没出来；
+        // 连它都没有而心跳停了，就是循环体里别的地方。
+        static std::chrono::steady_clock::time_point lastEnter;
+        const std::chrono::steady_clock::time_point nowEnter =
+            std::chrono::steady_clock::now();
+        if (lastEnter.time_since_epoch().count() == 0 ||
+            std::chrono::duration<double>(nowEnter - lastEnter).count() > 2.0) {
+            lastEnter = nowEnter;
+            TraceLog::instance().add("refresh: enter");
+        }
+        if (worth)
+            this->page->refresh();
+    }
 
 private:
     DownloadPage* page;
+    bool wasActive = false;
 };
 
 }  // namespace
@@ -528,8 +597,21 @@ DownloadPage::~DownloadPage() {
     }
 }
 
-DownloadPage::DownloadPage() {
+DownloadPage::DownloadPage(bool showAllFinished)
+    : showAllFinished(showAllFinished) {
     brls::Theme theme = brls::Application::getTheme();
+
+    // 二级页是 push 出去的 Activity，而 borealis 的 Activity 不自带 B：这个代码
+    // 库里推出去的页都自己注册（SdFilePage / LocalDirPage / SettingsPage 都有）。
+    // 不注册的话按 B 没人接，回不去。标签页那一份不注册 —— 它的 B 交给
+    // MainActivity，跟别的标签一致。
+    if (showAllFinished) {
+        this->registerAction("hints/back"_i18n, brls::BUTTON_B,
+                             [](brls::View*) {
+                                 brls::Application::popActivity();
+                                 return true;
+                             });
+    }
 
     this->setAxis(brls::Axis::COLUMN);
     this->setGrow(1);
@@ -591,15 +673,31 @@ brls::Box* DownloadPage::buildSelectBar() {
 }
 
 void DownloadPage::refresh() {
+    const auto started = std::chrono::steady_clock::now();
+
+    // 弹窗盖在上面时这一页不是顶层，列表看不见，重建出来的卡片也没人看 —— 而重
+    // 建要当着旧卡片还没回收的时候再建一套。堆只剩一两 MB 的时候，这正是压垮它的
+    // 那一次分配。
+    //
+    // `built` 前面那半是必须的：二级页在构造函数里就调 refresh()，那一下 activity
+    // 还没 push、这一页还不是顶层，照旧早退的话推出去的永远是一页空列表（真机上
+    // 「查看全部」推进去是空页，根就在这）。首建不受这条限制。
+    if (this->built && !this->isTopActivity()) return;
+
     std::vector<DownloadTask> tasks = DownloadManager::instance().snapshot();
 
-    bool stale = !this->built || tasks.size() != this->rows.size();
+    // 比的是「上次建卡片时任务表有多少条」，不是 rows.size() —— 「已结束」封顶
+    // 之后两者本来就不相等，照 rows 比的话每一拍都算 stale，每 500 ms 重建一遍
+    // 全部卡片，封顶就白封了。
+    bool stale = !this->built || tasks.size() != this->expectedTasks;
     if (!stale) {
-        for (size_t i = 0; i < tasks.size(); i++) {
-            const Row* row = nullptr;
-            for (const Row& candidate : this->rows)
-                if (candidate.id == tasks[i].id) row = &candidate;
-            if (!row || row->state != tasks[i].state) {
+        // 按「已经建出的行」比对，不是按任务表。「已结束」封顶之后任务表比行多
+        // 一大截，照任务表比的话那些没有行的任务会让每一拍都算 stale —— 于是每
+        // 500 ms 拆一遍列表重建：选中框跟着闪，Row 是新的、speed 归零，速度与剩
+        // 余时间也就没了。真机上两个症状同时出现，根就在这里。
+        for (const Row& row : this->rows) {
+            const DownloadTask* task = this->findTask(row.id);
+            if (!task || isActive(task->state) != row.activeSection) {
                 stale = true;
                 break;
             }
@@ -624,6 +722,20 @@ void DownloadPage::refresh() {
     if (!this->rows.empty() && this->isTopActivity() &&
         brls::Application::getCurrentFocus() == nullptr)
         brls::Application::giveFocus(this->rows.front().card);
+
+    // 这一趟在 UI 线程上花多久。任务进行时它每 500 ms 跑一遍，而「已结束」里躺着
+    // 九十几条记录 —— 每条都要 findTask（O(n)）再 updateRow。超过一帧的预算就记
+    // 一笔，好知道卡是不是这里来的。
+    const double elapsedMs =
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - started)
+            .count();
+    if (elapsedMs > 8.0) {
+        char detail[96];
+        snprintf(detail, sizeof(detail), "refresh 耗时 %.1f ms，%zu 行",
+                 elapsedMs, this->rows.size());
+        TraceLog::instance().add(detail);
+    }
 }
 
 void DownloadPage::focusFirstRow() {
@@ -727,11 +839,40 @@ bool DownloadPage::isTopActivity() const {
            activities.back();
 }
 
+bool DownloadPage::worthRefreshing() const {
+    if (!this->built) return true;
+    if (DownloadManager::instance().hasActiveTransfer()) return true;
+    // 条数对不上说明任务表变了：别处新起了一个任务，或者这行被清掉了。
+    if (DownloadManager::instance().taskCount() != this->expectedTasks)
+        return true;
+    // 某一行建出来之后它的任务换了分区 —— 典型的是在后台下完，或者在「已结
+    // 束」里按了重试。分区只在 rebuild() 里挪，而 updateRow() 只同步 row.state、
+    // 不同步行的位置：只比状态的话，一条放错分区的行会一直待在那儿（真机上就是
+    // 「重试了还在已结束的列表里下」）。
+    for (const Row& row : this->rows) {
+        const DownloadTask* task = this->findTask(row.id);
+        if (!task || isActive(task->state) != row.activeSection)
+            return true;
+    }
+    return false;
+}
+
 void DownloadPage::rebuild() {
     // Keep the highlight on the same task after a rebuild.
     uint64_t focusedId = 0;
     for (const Row& row : this->rows)
         if (row.card && row.card->isFocused()) focusedId = row.id;
+
+    // 展开 / 收起那一行按下去会重建列表。焦点停在它上面时重建之后要还给它 ——
+    // 不然一按 A 焦点就跳回列表头，像换了个地方。
+    bool moreFocused = false;
+    for (brls::View* view = brls::Application::getCurrentFocus(); view;
+         view = view->getParent()) {
+        if (view == this->moreCard) {
+            moreFocused = true;
+            break;
+        }
+    }
 
     // Deleting the focused row would leave Application::currentFocus pointing
     // at freed memory: this borealis build's giveFocus(nullptr) is a no-op, so
@@ -753,8 +894,15 @@ void DownloadPage::rebuild() {
     this->listBox->clearViews();
     this->rows.clear();
     this->activeSummary = nullptr;
+    this->moreCard = nullptr;
     this->built = true;
+    // refresh() 拿它判断「任务表变没变」。见 refresh() 里那段注释。
+    this->expectedTasks = this->latest.size();
     uint64_t now = nowMs();
+    char breadcrumb[64];
+    snprintf(breadcrumb, sizeof(breadcrumb), "download: rebuild %zu rows",
+             this->latest.size());
+    TraceLog::instance().add(breadcrumb);
 
     // Forget selections of tasks that no longer exist.
     this->selected.erase(
@@ -788,11 +936,41 @@ void DownloadPage::rebuild() {
         this->listBox->addView(this->sectionHeader(
             "cloud/download/section/finished"_i18n, finished.size(),
             !active.empty()));
-        for (const DownloadTask* task : finished)
-            this->listBox->addView(this->buildFinishedRow(*task, now));
+        // 封顶。latest 是新的在前，所以截的是「最近这些」。传输页只放
+        // kMaxFinishedRows 条，其余走二级页 —— 在原地展开会让列表忽然长出一截，
+        // 那一截的样式跟上面几张卡片对不齐，看着怪。
+        const size_t shown =
+            this->showAllFinished ? finished.size() : kMaxFinishedRows;
+        for (size_t i = 0; i < finished.size() && i < shown; i++)
+            this->listBox->addView(this->buildFinishedRow(*finished[i], now));
+
+        if (!this->showAllFinished && finished.size() > shown) {
+            this->moreCard =
+                new TaskCard(brls::getStr("cloud/download/open_all"), [] {
+                    // 同一个类换一个参数：行、行内的操作、高亮样式全都从这儿
+                    // 出，二级页和传输页不可能长得不一样。
+                    brls::Application::pushActivity(
+                        new brls::Activity(new DownloadPage(true)));
+                });
+            this->moreCard->setPadding(10, 18, 10, 18);
+            brls::Label* label = new brls::Label();
+            label->setFontSize(13);
+            label->setTextColor(
+                brls::Application::getTheme()["cloud/text_secondary"]);
+            label->setHeight(18);
+            label->setText(brls::getStr("cloud/download/view_all",
+                                        finished.size()));
+            this->moreCard->addView(label);
+            this->listBox->addView(this->moreCard);
+        }
     }
 
     if (!this->isTopActivity()) return;
+
+    if (moreFocused && this->moreCard) {
+        brls::Application::giveFocus(this->moreCard);
+        return;
+    }
 
     Row* focusedRow = nullptr;
     for (Row& row : this->rows)
@@ -836,6 +1014,7 @@ brls::Box* DownloadPage::buildActiveCard(const DownloadTask& task,
     name->setSingleLine(true);
     name->setGrow(1);
     top->addView(name);
+    if (task.viaModule) top->addView(routeBadge(theme));
 
     brls::Label* headline = new brls::Label();
     headline->setFontSize(21);
@@ -896,6 +1075,7 @@ brls::Box* DownloadPage::buildActiveCard(const DownloadTask& task,
     row.detail = detail;
     row.bar = bar;
     row.state = task.state;
+    row.activeSection = true;
     row.lastBytes = task.received;
     row.lastMs = now;
     this->rows.push_back(row);
@@ -943,6 +1123,7 @@ brls::Box* DownloadPage::buildFinishedRow(const DownloadTask& task,
     name->setSingleLine(true);
     name->setGrow(1);
     top->addView(name);
+    if (task.viaModule) top->addView(routeBadge(theme));
 
     brls::Label* headline = new brls::Label();
     headline->setFontSize(12.5f);
@@ -1025,16 +1206,26 @@ void DownloadPage::updateRow(Row& row, const DownloadTask& task,
             break;
 
         case DownloadState::Running: {
-            // Smooth the instantaneous rate so the number does not jump.
-            if (now > row.lastMs && task.received >= row.lastBytes) {
+            // 只在 received 真的往前走了才算速度。
+            //
+            // 这一页每次 refresh() 都会走到这里，而 received 只在模块写 .state 时
+            // （一秒一次）才变。原先的条件是 received >= lastBytes，于是那些没变的
+            // 帧照样算出一个 instant = 0，把平滑值一路衰减 38% —— 等到下一次真变化
+            // 时又猛跳一下。显示出来就是锯齿。
+            if (task.received < row.lastBytes) {
+                // 重试会把 received 打回去，旧的基准作废。
+                row.lastBytes = task.received;
+                row.lastMs = now;
+                row.speed = 0.0;
+            } else if (task.received > row.lastBytes && now > row.lastMs) {
                 double instant = (double)(task.received - row.lastBytes) *
                                  1000.0 / (double)(now - row.lastMs);
                 row.speed = row.speed <= 0.0
                                 ? instant
                                 : row.speed * 0.62 + instant * 0.38;
+                row.lastBytes = task.received;
+                row.lastMs = now;
             }
-            row.lastBytes = task.received;
-            row.lastMs = now;
 
             if (task.total > 0) {
                 int percent = (int)(progress * 100.0f);
@@ -1085,9 +1276,9 @@ void DownloadPage::updateRow(Row& row, const DownloadTask& task,
             break;
     }
 
-    setLabelText(row.headline, headline);
+    setLabelTextIfChanged(row.headline, row.lastHeadline, headline);
     row.headline->setTextColor(headlineColor);
-    setLabelText(row.detail, detail);
+    setLabelTextIfChanged(row.detail, row.lastDetail, detail);
     row.detail->setTextColor(detailIsError ? stateColor(DownloadState::Failed)
                                            : theme["cloud/text_secondary"]);
     row.state = task.state;
@@ -1134,7 +1325,7 @@ void DownloadPage::updateSummary() {
     if (!speedText.empty())
         summary = summary.empty() ? speedText : summary + "   " + speedText;
 
-    setLabelText(this->activeSummary, summary);
+    setLabelTextIfChanged(this->activeSummary, this->lastSummary, summary);
 }
 
 const DownloadTask* DownloadPage::findTask(uint64_t id) const {
@@ -1501,8 +1692,13 @@ void DownloadPage::showDetails(uint64_t id) {
         });
     } else if (task.retryable && (task.state == DownloadState::Failed ||
                                   task.state == DownloadState::Cancelled)) {
+        // 面包屑：真机上这一下崩过，而崩在 retry() 里还是崩在之后的重建里，从
+        // 崩溃报告分不出来（栈是扫描出来的，不可信）。留一行就能分出来。
         primary = new PillButton("cloud/download/retry"_i18n, false, [id] {
+            TraceLog::instance().add("download: retry begin " +
+                                     std::to_string(id));
             DownloadManager::instance().retry(id);
+            TraceLog::instance().add("download: retry returned");
             brls::Application::popActivity();
         });
     }

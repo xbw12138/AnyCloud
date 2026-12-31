@@ -54,6 +54,11 @@ std::vector<ListeningAlbum> ListeningStore::albums() const {
     return this->entries;
 }
 
+bool ListeningStore::hasAlbums() const {
+    std::lock_guard<std::mutex> lock(this->mutex);
+    return !this->entries.empty();
+}
+
 uint64_t ListeningStore::revision() const {
     std::lock_guard<std::mutex> lock(this->mutex);
     return this->revisionValue;

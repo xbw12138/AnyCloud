@@ -47,6 +47,8 @@
 #include "cloud/ui/popup.hpp"
 #include "cloud/util/book_library.hpp"
 #include "cloud/util/media_order.hpp"
+#include "cloud/util/pro_util.hpp"
+#include "cloud/util/trace_log.hpp"
 #include "cloud/util/video_meta.hpp"
 #include "nxkit/http_client.hpp"
 #include "nxkit/http_log.hpp"
@@ -3252,14 +3254,66 @@ void FileListPage::pickMoveTarget(const DriveFile& file) {
 
 void FileListPage::downloadFile(const DriveFile& file) {
     auto provider = this->provider;
-    auto* picker = new LocalDirPage(
-        [provider, file](const std::string& directory) {
-            DownloadManager::instance().start(provider, file, directory);
-            // The picker is popped by the caller right after this; land on the
-            // download tab so the queued task is visible straight away.
-            focusDownloadsTab();
-        });
-    brls::Application::pushActivity(picker);
+    // 走模块还是走应用内，在点下第一下时就问清楚：进了下载列表这一条就定了，重试
+    // 也沿着原路走 —— 两条路的续传格式不同，中途换路要对齐两边的断点。
+    auto pick = [provider, file](bool viaModule) {
+        auto* picker = new LocalDirPage(
+            [provider, file, viaModule](const std::string& directory) {
+                DownloadManager::instance().start(provider, file, directory,
+                                                  viaModule);
+                // The picker is popped by the caller right after this; land on
+                // the download tab so the queued task is visible straight away.
+                focusDownloadsTab();
+            });
+        brls::Application::pushActivity(picker);
+    };
+    // 模块在跑才有第二条路可走。用 brls::Dialog 而不是自绘卡片：它第三个按钮
+    // 本来就单独占一行（button3 在上、button1/2 在下排），正好是「关闭在上、两个
+    // 选项在下排」，不必另起一套版式。
+    auto ask = [pick] {
+        brls::Dialog* dialog =
+            new brls::Dialog(brls::getStr("cloud/download/route_warn"));
+        // 顺序对着 Dialog 的版式来：第一个按钮占上排（button3），第二、三个才
+        // 是下排左右。所以这里要是 取消 / 应用内 / 后台 —— 写反了的话用户看到的
+        // 就是左右互换。
+        
+        dialog->addButton(brls::getStr("cloud/download/route_inline"),
+                          [pick] { pick(false); });
+        dialog->addButton(brls::getStr("cloud/download/route_module"),
+                          [pick] { pick(true); });
+        dialog->addButton(brls::getStr("cloud/files/action/cancel"), [] {});
+        dialog->open();
+    };
+
+    // 这个文件是不是已经有人管了。三种走向，都在 push 选择器之前定下来 ——
+    // LocalDirPage::confirm() 是先 popActivity() 再回调的，而 pop 是异步的：
+    // 在它 unwind 的那几帧里开弹窗，弹窗会挂在一个正在死掉的 activity 上。真机
+    // 上就是「点已下载的文件」那一下崩。
+    const auto existing = DownloadManager::instance().existingTaskFor(
+        provider ? provider->id() : std::string(), file.id);
+    if (existing == DownloadManager::ExistingTask::InFlight) {
+        focusDownloadsTab();
+        return;
+    }
+    if (existing == DownloadManager::ExistingTask::Done) {
+        // 静默跳过会让人以为点了没反应，静默再下又会在卡上堆出一排 (1) (2) (3)
+        // —— 问一句。
+        brls::Dialog* dialog = new brls::Dialog(
+            file.name + "\n" +
+            brls::getStr("cloud/download/redownload_warn"));
+        dialog->addButton(brls::getStr("cloud/files/action/cancel"), [] {});
+        dialog->addButton(brls::getStr("cloud/download/redownload"),
+                          [ask] { ask(); });
+        dialog->open();
+        return;
+    }
+    TraceLog::instance().add(proModuleAvailable()
+                                 ? "download: route dialog shown"
+                                 : "download: module not running, in-app");
+    if (proModuleAvailable())
+        ask();
+    else
+        pick(false);
 }
 
 }  // namespace cloud

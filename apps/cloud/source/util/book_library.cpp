@@ -674,6 +674,12 @@ bool BookLibrary::hasRecent() const {
     return false;
 }
 
+bool BookLibrary::empty() const {
+    std::lock_guard<std::mutex> lock(this->mutex);
+    if (!this->loaded) const_cast<BookLibrary*>(this)->loadLocked();
+    return this->entries.empty();
+}
+
 void BookLibrary::flush() {
     std::lock_guard<std::mutex> lock(this->mutex);
     this->saveLocked();

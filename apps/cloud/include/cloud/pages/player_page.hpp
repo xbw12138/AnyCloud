@@ -258,11 +258,6 @@ private:
     /// B on the audio page: the track is still playing, so ask whether it
     /// should keep going in the background or stop before the page closes.
     void exitWithChoice();
-#ifdef __SWITCH__
-    /// Pro 模块在跑时，把整张播放列表的直链交给模块，让它在 app 被 suspend
-    /// 之后接着放。解析是逐条异步的，全部回来后才写文件。
-    void handOverMusicToModule();
-#endif
 
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
 

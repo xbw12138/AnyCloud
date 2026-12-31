@@ -81,6 +81,11 @@ public:
     /// True when at least one book has a reading timestamp.
     bool hasRecent() const;
 
+    /// True when the shelf is empty. Cheaper than snapshot().empty(): the
+    /// shelf is the biggest of the three stores (library.json is ~120 KB), and
+    /// the tab bar asks about it every second.
+    bool empty() const;
+
     /// Writes pending progress changes to disk.
     void flush();
 

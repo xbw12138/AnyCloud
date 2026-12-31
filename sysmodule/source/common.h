@@ -27,6 +27,10 @@ void commonInitFs(void);
 /// SD 卡文件系统句柄；挂载失败时返回 NULL。
 FsFileSystem* cloudFs(void);
 
+/// 下载工作线程专用的句柄。主线程与下载线程过去共用同一份，而主线程在下载进行中
+/// 新建 .state 恰好就是那条唯一失败的路 —— 拆开后不必再猜是不是这个原因。
+FsFileSystem* workerFs(void);
+
 /// 读一个小文本文件。配置与状态都在这个量级，所以一次读完，不做流式。
 bool readTextFile(const char* path, char* out, size_t cap);
 
@@ -40,4 +44,4 @@ char* trimLine(char* text);
 const char* findValue(const char* text, const char* key);
 
 /// 逐级建目录，已存在不算失败。
-bool ensureDirectory(const char* path);
+bool ensureDirectory(FsFileSystem* fs, const char* path);

@@ -32,6 +32,10 @@ struct DownloadTask {
     DownloadState state = DownloadState::Queued;
     std::string error;
     TransferKind kind = TransferKind::Download;
+    /// Which route this task took: the sysmodule (keeps going after the app is
+    /// suspended or closed) or inside the app. Shown as a badge so the choice
+    /// is visible on the transfer page.
+    bool viaModule = false;
     /// False for records restored from disk: their download url is gone, so
     /// they can only be deleted, not retried.
     bool retryable = true;
@@ -41,9 +45,12 @@ class DownloadManager {
 public:
     static DownloadManager& instance();
 
-    /// Queues `file` into `directory` (created when missing).
+    /// Queues `file` into `directory` (created when missing). `viaModule` picks
+    /// the route: the sysmodule keeps going after the app is suspended or
+    /// closed, while an in-app transfer stops with the app. Chosen once, at the
+    /// moment the download starts — a task in the list never changes route.
     uint64_t start(std::shared_ptr<DriveProvider> provider, const DriveFile& file,
-                   const std::string& directory);
+                   const std::string& directory, bool viaModule);
 
     /// Queues `localPath` for upload into the drive folder `parentId`.
     uint64_t upload(std::shared_ptr<DriveProvider> provider,
@@ -59,6 +66,21 @@ public:
     /// Drops finished (done/failed/cancelled) tasks from the list.
     void clearFinished();
     std::vector<DownloadTask> snapshot() const;
+
+    /// Number of tasks. The download page's refresh timer polls this instead of
+    /// taking a snapshot just to compare sizes.
+    size_t taskCount() const;
+
+    /// True while at least one task is queued or transferring. Nothing on the
+    /// download page changes on its own when this is false.
+    bool hasActiveTransfer() const;
+
+    /// What a task for this exact file (same drive) already is, if anything.
+    /// The caller asks before starting one so it can decide between "go look at
+    /// it", "ask whether to download another copy" and "just start".
+    enum class ExistingTask { None, InFlight, Done };
+    ExistingTask existingTaskFor(const std::string& providerId,
+                                 const std::string& fileId) const;
 
 private:
     DownloadManager();
@@ -77,6 +99,8 @@ private:
         DownloadState state = DownloadState::Queued;
         std::string error;
         TransferKind kind = TransferKind::Download;
+        /// This task's route, picked when it was started. Retry follows it.
+        bool viaModule = false;
         /// Upload source file and target drive folder (uploads only).
         std::string localPath;
         std::string parentId;
