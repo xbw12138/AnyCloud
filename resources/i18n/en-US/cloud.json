@@ -564,7 +564,15 @@
     "about_follow_id": "Douyin ID: 40054844563",
     "about_follow_hint": "Scan in Douyin for updates and tips",
     "settings": "Settings",
-    "settings_detail": "Home menu shortcut, file sharing, SD card, unpacking, screenshots, game saves"
+    "settings_detail": "Home menu shortcut, file sharing, SD card, unpacking, screenshots, game saves",
+    "tip": "Tip the author",
+    "tip_detail": "Two QR codes · begging with confidence",
+    "tip_intro": "The Switch cannot pay, so here are two QR codes.",
+    "tip_wechat": "WeChat Pay",
+    "tip_wechat_hint": "Buy me a meal, boss — any amount counts; scanning is already a compliment.",
+    "tip_alipay": "Alipay",
+    "tip_alipay_hint": "Alipay works too — the author is not picky, there are two bowls.",
+    "tip_footer": "Not scanning is fine too: looking pleased counts as a tip."
   },
   "settings": {
     "title": "Settings",

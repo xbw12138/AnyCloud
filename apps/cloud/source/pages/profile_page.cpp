@@ -18,6 +18,7 @@
 #include "cloud/pages/login_page.hpp"
 #include "cloud/pages/settings_page.hpp"
 #include "cloud/pages/smb_login_view.hpp"
+#include "cloud/pages/tip_page.hpp"
 #include "cloud/pages/tv_page.hpp"
 #include "cloud/ui/cover_image_view.hpp"
 #include "cloud/ui/popup.hpp"
@@ -880,24 +881,61 @@ void ProfilePage::build() {
     this->rebuildTvCard();
 
     brls::Box* infoColumn = new brls::Box(brls::Axis::COLUMN);
+    // 与看电视卡对称：宽度归零、grow 平分，各占入口行的一半。缺 setWidth(0) 的话，
+    // 右栏会带着它内容的自然宽度起步，grow 分到的一样多，于是总比卡片宽 ——
+    // 「各占一半」就只剩卡片那半边是对的。
+    infoColumn->setWidth(0);
     infoColumn->setGrow(1);
-    infoColumn->setShrink(1);
+    infoColumn->setShrink(0);
 
+    // 打赏排在第一格（原先是功能介绍的位置）。它比另外三格更该被看见：付费在站
+    // 外完成，这一格是唯一的入口。
+    ActionTile* tipTile = new ActionTile(
+        "cloud/profile/tip"_i18n,
+        [] { brls::Application::pushActivity(new TipPage()); },
+        "cloud/profile/tip_detail"_i18n);
+    tipTile->setMarginBottom(10);
+    infoColumn->addView(tipTile);
+
+    // 功能介绍与操作指南是「看一眼就够了」的两格，并排各占一半，省一行高度。
+    brls::Box* infoPair = new brls::Box(brls::Axis::ROW);
+    infoPair->setMarginBottom(10);
+
+    // 并排两格要各占一半，就得同时关掉收缩：borealis 的行布局先按 shrink 压小
+    // 内容，grow 再分剩余空间 —— 只给 grow 的话两格会被压成各自文字那么宽。
+    // 间距走 infoPair 自己的 padding，不给子 view 设 margin：margin 会参与
+    // 焦点导航的区域计算，多出来的那 10px 会让「功能介绍」单独成一个区。
+    infoPair->setPaddingRight(10);
     ActionTile* featuresTile =
         new ActionTile("cloud/profile/features"_i18n, [] {
             brls::Application::pushActivity(
                 new InfoPage(InfoPage::Section::Features));
         });
-    featuresTile->setMarginBottom(10);
-    infoColumn->addView(featuresTile);
+    featuresTile->setWidth(0);
+    featuresTile->setGrow(1);
+    featuresTile->setShrink(0);
+    infoPair->addView(featuresTile);
 
     ActionTile* controlsTile =
         new ActionTile("cloud/profile/controls"_i18n, [] {
             brls::Application::pushActivity(
                 new InfoPage(InfoPage::Section::Controls));
         });
-    controlsTile->setMarginBottom(10);
-    infoColumn->addView(controlsTile);
+    controlsTile->setWidth(0);
+    controlsTile->setGrow(1);
+    controlsTile->setShrink(0);
+    infoPair->addView(controlsTile);
+
+    // 并排两格之间左右互访走显式路由。默认路由本来也能走，但显式更稳 —— 尤其
+    // 下面 wireCardFocus 会给「每行最左」的格子把 LEFT 指到看电视卡，若不显式接
+    // 上 controlsTile→featuresTile，controlsTile 会被那条覆盖，按左键直接从「操作
+    // 指南」跳到卡片，跳过「功能介绍」。
+    featuresTile->setCustomNavigationRoute(brls::FocusDirection::RIGHT,
+                                           controlsTile);
+    controlsTile->setCustomNavigationRoute(brls::FocusDirection::LEFT,
+                                           featuresTile);
+
+    infoColumn->addView(infoPair);
 
     ActionTile* aboutTile =
         new ActionTile("cloud/profile/about"_i18n, [] {
@@ -908,12 +946,15 @@ void ProfilePage::build() {
 
     entryRow->addView(infoColumn);
     this->content->addView(entryRow);
-    this->rightTiles = {featuresTile, controlsTile, aboutTile};
+    // 只有「每一行最左」的格子把 LEFT 指到看电视卡；controlsTile 的 LEFT 已经在上
+    // 面显式接回 featuresTile，不能再进这份名单，否则 wireCardFocus 会把它覆盖掉。
+    this->rightTiles = {tipTile, featuresTile, aboutTile};
     this->wireCardFocus();
 }
 
 /// 卡片和右栏之间的左右键路由。卡片会被重建（历史 / 补位变化），每建好一张
-/// 都要把右栏三块瓦片的 LEFT 重新指向它，否则旧指针悬空。
+/// 都要把「每行最左」的格子（打赏 / 功能介绍 / 关于）的 LEFT 重新指向它 —— 否
+/// 则旧指针悬空。操作指南那一格不在名单里，它的 LEFT 走显式路由回功能介绍。
 void ProfilePage::wireCardFocus() {
     if (!this->tvCard) return;
     for (brls::View* tile : this->rightTiles)

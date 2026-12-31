@@ -564,7 +564,15 @@
     "about_follow_id": "抖音号：40054844563",
     "about_follow_hint": "用抖音扫码关注，获取版本更新与使用技巧",
     "settings": "设置",
-    "settings_detail": "添加到桌面、文件共享、SD卡管理、文件解压、截图管理、游戏存档"
+    "settings_detail": "添加到桌面、文件共享、SD卡管理、文件解压、截图管理、游戏存档",
+    "tip": "打赏",
+    "tip_detail": "两张收款码 · 要饭要得理直气壮",
+    "tip_intro": "Switch 上付不了钱，所以做了两张二维码。",
+    "tip_wechat": "微信赞赏",
+    "tip_wechat_hint": "老板，赏口饭吃 —— 金额随意，扫了就是给面子。",
+    "tip_alipay": "支付宝",
+    "tip_alipay_hint": "这边也行 —— 作者不挑，碗有两个。",
+    "tip_footer": "不扫也没关系，看着顺眼就算打赏过。"
   },
   "settings": {
     "title": "设置",
