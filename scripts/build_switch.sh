@@ -27,6 +27,9 @@ else
     PKG="switch-ffmpeg-7.1-1-any.pkg.tar.zst"
     [ -f "${PKG}" ] || curl -L --fail -O "${BASE_URL}${PKG}"
     dkp-pacman -U --noconfirm "${PKG}"
+    # 这条得喊出来：无声回落过一次，4K HEVC 在真机上照旧崩在
+    # av_nvtegra_dfs_update，而日志与产出都看不出差别。
+    echo "警告：镜像里没有 nvtegra 防护版 ffmpeg，回落到了 wiliwili 预编译包 —— 4K HEVC 会崩" >&2
 fi
 
 # 可选依赖：装不上就降级（PDF 渲染、夸克封面不可用），不影响 NRO 产出。
