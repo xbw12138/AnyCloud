@@ -11,6 +11,7 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -19,6 +20,8 @@
 #include <iterator>
 #include <mutex>
 #include <sstream>
+#include <utility>
+#include <vector>
 
 #ifdef __SWITCH__
 #include <switch.h>
@@ -140,25 +143,45 @@ std::string scrubText(const std::string& message) {
 std::string recentCrashReport() {
     constexpr const char* kCrashDir = "sdmc:/atmosphere/crash_reports";
 
-    std::string newest;
-    time_t newestTime = 0;
+    // 文件名里的不是我们自己的标题 id：从转发器启动是 010ff000ffff01a0，从相册
+    // 启动是 0100000000000045，而大气层的标题覆盖（按 R 进 hbmenu）启动时报告
+    // 记在宿主标题下（例如 hbloader 的 0100ea80032ea000）。按文件名筛会漏掉，
+    // 这里改成按 mtime 从新到旧找第一份"进程名是 cloud"的报告。
+    std::vector<std::pair<time_t, std::string>> candidates;
     if (DIR* dir = opendir(kCrashDir)) {
         while (dirent* entry = readdir(dir)) {
             const std::string name = entry->d_name;
             if (name.size() < 4 || name.compare(name.size() - 4, 4, ".log") != 0)
                 continue;
-            // Only reports of this app (forwarder or hbmenu host).
-            if (name.find("_010ff000ffff01a0.log") == std::string::npos &&
-                name.find("_0100000000000045.log") == std::string::npos)
-                continue;
             struct stat st {};
             const std::string path = std::string(kCrashDir) + "/" + name;
             if (stat(path.c_str(), &st) != 0) continue;
-            if ((time_t)st.st_mtime <= newestTime) continue;
-            newestTime = (time_t)st.st_mtime;
-            newest = path;
+            candidates.push_back({(time_t)st.st_mtime, path});
         }
         closedir(dir);
+    }
+    std::sort(candidates.begin(), candidates.end(),
+              [](const auto& a, const auto& b) { return a.first > b.first; });
+
+    std::string newest;
+    time_t newestTime = 0;
+    for (const auto& candidate : candidates) {
+        std::ifstream probe(candidate.second);
+        if (!probe) continue;
+        std::string line;
+        bool ours = false;
+        for (int i = 0; i < 16 && std::getline(probe, line); i++) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.find("Process Name:") != std::string::npos &&
+                line.find("cloud") != std::string::npos) {
+                ours = true;
+                break;
+            }
+        }
+        if (!ours) continue;
+        newest = candidate.second;
+        newestTime = candidate.first;
+        break;
     }
     if (newest.empty()) return std::string();
 

@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -18,6 +19,10 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#ifdef __SWITCH__
+#include <switch.h>
+#endif
 
 #include "cloud/drive/local_provider.hpp"
 #include "cloud/pages/comic_reader.hpp"
@@ -178,33 +183,62 @@ bool removeTree(const std::string& path, bool directory,
     if (stop && stop()) return false;
     if (!directory) {
         const bool ok = unlink(path.c_str()) == 0;
+        if (!ok)
+            sdLog("remove file failed: " + path +
+                  " errno=" + std::to_string((int)errno));
         if (tick) tick();
         return ok;
     }
-    DIR* handle = opendir(path.c_str());
-    if (!handle) {
-        const bool ok = rmdir(path.c_str()) == 0;
-        if (tick) tick();
-        return ok;
+    // 先把这一层的名字读完、关掉目录句柄，再回头删条目：真机上拿着打开中的
+    // 目录句柄在同一目录里 unlink/rmdir 会失败 —— 删单个文件不走这条路，所以
+    // 只有删目录会弹「删除失败」。
+    std::vector<std::pair<std::string, bool>> entries;
+    if (DIR* handle = opendir(path.c_str())) {
+        while (dirent* entry = readdir(handle)) {
+            const std::string name = entry->d_name;
+            if (name == "." || name == "..") continue;
+            const std::string full = joinPath(path, name);
+            struct stat info;
+            if (stat(full.c_str(), &info) != 0) {
+                sdLog("remove stat failed: " + full +
+                      " errno=" + std::to_string((int)errno));
+                continue;
+            }
+            entries.emplace_back(full, S_ISDIR(info.st_mode));
+        }
+        closedir(handle);
     }
     bool ok = true;
-    while (dirent* entry = readdir(handle)) {
-        if (stop && stop()) {
+    for (const auto& entry : entries) {
+        if (stop && stop()) return false;
+        if (!removeTree(entry.first, entry.second, tick, stop)) {
             ok = false;
             break;
         }
-        std::string name = entry->d_name;
-        if (name == "." || name == "..") continue;
-        const std::string full = joinPath(path, name);
-        struct stat info;
-        if (stat(full.c_str(), &info) != 0) continue;
-        ok = removeTree(full, S_ISDIR(info.st_mode), tick, stop);
-        if (!ok) break;
     }
-    closedir(handle);
     if (stop && stop()) return false;
     const bool removed = rmdir(path.c_str()) == 0;
+    if (!removed)
+        sdLog("remove dir failed: " + path +
+              " errno=" + std::to_string((int)errno));
     if (tick) tick();
+#ifdef __SWITCH__
+    if (!removed || !ok) {
+        // 兜底：libnx 的逐项删除在 FatFs 上可能栽在某个怪名字上，交给 fs 服务
+        // 整棵递归删（跟 SwLink 的 rm --dir 是同一条路）。
+        std::string fsPath = path;
+        if (fsPath.rfind("sdmc:", 0) == 0) fsPath.erase(0, 5);
+        if (fsPath.empty() || fsPath[0] != '/') fsPath.insert(0, "/");
+        FsFileSystem* fs = fsdevGetDeviceFileSystem("sdmc");
+        if (fs) {
+            const Result rc = fsFsDeleteDirectoryRecursively(fs, fsPath.c_str());
+            if (R_SUCCEEDED(rc)) return true;
+            char code[16];
+            snprintf(code, sizeof(code), "0x%08x", (unsigned)rc);
+            sdLog("remove fallback failed: " + fsPath + " rc=" + code);
+        }
+    }
+#endif
     return removed && ok;
 }
 
@@ -1159,13 +1193,17 @@ void SdFilePage::beginDelete(const std::string& name, const std::string& path,
             const size_t settled = cardClosed ? base - 1 : base;
             whenStackSettled(settled, [this, keepAlive, ok, name, cancelled] {
                 if (!*keepAlive) return;
+                // 先重建列表再弹结果提示：fault() 会把当前聚焦的行压进
+                // borealis 的焦点栈，而 load() 会 clearViews() 把那行删掉 ——
+                // 反过来的话对话框点确定时 popActivity() 会把焦点还给已释放的
+                // 行，onFocusGained 里调用虚函数直接崩。
+                this->load(this->currentDirectory);
                 if (cancelled->load())
                     this->showToast("cloud/sdfile/delete_cancelled"_i18n);
                 else if (ok)
                     this->showToast(brls::getStr("cloud/sdfile/deleted", name));
                 else
                     this->fault("cloud/sdfile/delete_failed"_i18n);
-                this->load(this->currentDirectory);
             });
         });
     });
